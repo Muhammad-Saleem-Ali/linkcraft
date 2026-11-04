@@ -21,13 +21,17 @@ const MARKETPLACE_MAP = {
     tokenUrl: 'https://api.amazon.co.uk/auth/o2/token',
     marketplace: 'www.amazon.de',
   },
-  'www.amazon.in': {
-    tokenUrl: 'https://api.amazon.co.jp/auth/o2/token',
-    marketplace: 'www.amazon.in',
+  'www.amazon.fr': {
+    tokenUrl: 'https://api.amazon.co.uk/auth/o2/token',
+    marketplace: 'www.amazon.fr',
   },
-  'www.amazon.com.au': {
-    tokenUrl: 'https://api.amazon.co.jp/auth/o2/token',
-    marketplace: 'www.amazon.com.au',
+  'www.amazon.it': {
+    tokenUrl: 'https://api.amazon.co.uk/auth/o2/token',
+    marketplace: 'www.amazon.it',
+  },
+  'www.amazon.es': {
+    tokenUrl: 'https://api.amazon.co.uk/auth/o2/token',
+    marketplace: 'www.amazon.es',
   },
 };
 

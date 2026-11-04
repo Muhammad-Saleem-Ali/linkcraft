@@ -163,9 +163,14 @@ export default function PublicStorePage({ params }) {
             outline: 'none',
             cursor: 'pointer',
         }}>
-            <option>All countries</option>
-            <option>United States 🇺🇸</option>
-            <option>United Kingdom 🇬🇧</option>
+            <option value="All countries">All countries</option>
+            <option value="🇺🇸">United States 🇺🇸</option>
+            <option value="🇬🇧">United Kingdom 🇬🇧</option>
+            <option value="🇨🇦">Canada 🇨🇦</option>
+            <option value="🇩🇪">Germany 🇩🇪</option>
+            <option value="🇫🇷">France 🇫🇷</option>
+            <option value="🇮🇹">Italy 🇮🇹</option>
+            <option value="🇪🇸">Spain 🇪🇸</option>
           </select>
         </div>
 

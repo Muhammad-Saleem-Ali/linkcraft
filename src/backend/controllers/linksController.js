@@ -1,5 +1,5 @@
 import { query } from '../db/index.js';
-import { resolveAmazonProduct } from '../utils/amazon.js';
+import { resolveAmazonProduct, detectMarketplace, detectVisitorCountry, buildLocalizedAffiliateUrl } from '../utils/amazon.js';
 import { realtimeHub } from '../utils/realtime.js';
 export async function getAllLinks(req, res) {
     try {
@@ -142,7 +142,9 @@ export async function createAffiliateLinkInternal(params) {
     }
     const linkId = `lnk-${Date.now()}`;
     const linkName = name || productInfo.title;
-    const finalCountry = country || productInfo.country;
+    // Auto-detect country from provided link; if input was a raw 10-char ASIN, allow manual country selection
+    const isDirectAsin = /^[A-Z0-9]{10}$/i.test(String(destinationUrl).trim());
+    const finalCountry = (isDirectAsin && country) ? country : (productInfo.country || '🇺🇸');
     const shortUrl = `/r/${slug}`;
     const showcaseUrl = `/p/${slug}`;
     // Inject Amazon subtag tracking for independent partner attribution: ascsubtag=<userId>__<linkId>
@@ -279,35 +281,46 @@ export async function handleRedirect(req, res) {
             return res.redirect(`${redirectBase}/dashboard`);
         }
         const link = result.rows[0];
-        // Atomically increment views and clicks in PostgreSQL
+
+        // 1. Identify product origin marketplace from destination_url
+        const productMarket = detectMarketplace(link.destination_url || link.affiliate_url);
+
+        // 2. Detect visitor country: if real edge CDN geolocation exists, use it; otherwise preserve product origin market
+        const visitorCountryCode = detectVisitorCountry(req, productMarket.code);
+
+        // 3. Build localized Amazon affiliate URL for visitor's marketplace
+        const localized = buildLocalizedAffiliateUrl({
+            asin: link.asin,
+            destinationUrl: link.destination_url,
+            fallbackAffiliateUrl: link.affiliate_url,
+            countryCode: visitorCountryCode,
+            userId: link.user_id,
+            linkId: link.id,
+        });
+
+        // 3. Atomically increment views and clicks in PostgreSQL
         await query(`UPDATE affiliate_links SET clicks = clicks + 1, views = views + 1, updated_at = NOW() WHERE id = $1`, [link.id]);
-        // Record click log
-        const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '';
+
+        // 4. Record click log with the visitor's real detected country
+        const ip = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '';
         const userAgent = req.headers['user-agent'] || '';
         const referrer = req.headers['referer'] || '';
+        const recordedCountry = localized.flag || link.country || '🇺🇸';
+
         await query(`INSERT INTO link_clicks (link_id, user_id, short_slug, ip_address, user_agent, referrer, country)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`, [link.id, link.user_id, link.short_slug, String(ip).slice(0, 50), String(userAgent), String(referrer), link.country]);
-        // Broadcast real-time SSE event for click and view counters
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`, [link.id, link.user_id, link.short_slug, String(ip).slice(0, 50), String(userAgent), String(referrer), recordedCountry]);
+
+        // 5. Broadcast real-time SSE event for click and view counters
         realtimeHub.broadcast({
             type: 'CLICK_REGISTERED',
             slug: link.short_slug,
             link: { ...link, clicks: link.clicks + 1, views: link.views + 1 },
+            visitorCountry: visitorCountryCode,
+            destinationDomain: localized.domain,
         });
-        let targetUrl = link.affiliate_url || link.destination_url || 'https://www.amazon.com';
-        try {
-            const parsedUrl = new URL(targetUrl);
-            if (!parsedUrl.searchParams.has('ascsubtag')) {
-                parsedUrl.searchParams.set('ascsubtag', `${link.user_id}__${link.id}`);
-                targetUrl = parsedUrl.toString();
-            }
-        }
-        catch {
-            if (!targetUrl.includes('ascsubtag=')) {
-                const separator = targetUrl.includes('?') ? '&' : '?';
-                targetUrl = `${targetUrl}${separator}ascsubtag=${link.user_id}__${link.id}`;
-            }
-        }
-        return res.redirect(targetUrl);
+
+        // 6. Redirect to localized marketplace
+        return res.redirect(localized.url);
     }
     catch (err) {
         console.error('handleRedirect error:', err);

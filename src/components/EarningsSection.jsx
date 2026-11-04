@@ -363,9 +363,14 @@ export default function EarningsSection({ showToast }) {
           </div>
 
           <select value={selectedCountry} onChange={(e) => setSelectedCountry(e.target.value)} className="input-field" style={{ width: 'auto', padding: '0.5rem 0.875rem', fontSize: '0.875rem', borderRadius: '10px' }}>
-            <option>All countries</option>
-            <option>United States 🇺🇸</option>
-            <option>United Kingdom 🇬🇧</option>
+            <option value="All countries">All countries</option>
+            <option value="United States">United States 🇺🇸</option>
+            <option value="United Kingdom">United Kingdom 🇬🇧</option>
+            <option value="Canada">Canada 🇨🇦</option>
+            <option value="Germany">Germany 🇩🇪</option>
+            <option value="France">France 🇫🇷</option>
+            <option value="Italy">Italy 🇮🇹</option>
+            <option value="Spain">Spain 🇪🇸</option>
           </select>
 
           <button onClick={() => showToast('Refreshed earnings data!')} style={{

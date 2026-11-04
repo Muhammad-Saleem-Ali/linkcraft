@@ -34,9 +34,14 @@ export default function AdminLinksTab({ links, showToast }) {
         {/* Filter Controls */}
         <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
           <select value={countryFilter} onChange={(e) => setCountryFilter(e.target.value)} className="input-field" style={{ width: 'auto', padding: '0.5rem 0.875rem', fontSize: '0.8125rem', borderRadius: '10px' }}>
-            <option>All countries</option>
-            <option>United States 🇺🇸</option>
-            <option>United Kingdom 🇬🇧</option>
+            <option value="All countries">All countries</option>
+            <option value="🇺🇸">United States 🇺🇸</option>
+            <option value="🇬🇧">United Kingdom 🇬🇧</option>
+            <option value="🇨🇦">Canada 🇨🇦</option>
+            <option value="🇩🇪">Germany 🇩🇪</option>
+            <option value="🇫🇷">France 🇫🇷</option>
+            <option value="🇮🇹">Italy 🇮🇹</option>
+            <option value="🇪🇸">Spain 🇪🇸</option>
           </select>
         </div>
       </div>

@@ -5,8 +5,9 @@ import { useRouter } from 'next/navigation';
 import Header from '@/components/Header';
 import Toast from '@/components/Toast';
 import ShowcaseCreatedModal from '@/components/ShowcaseCreatedModal';
-import { MessageCircle, ArrowRight, Copy, Sparkles, Eye, X, Zap, Search, HelpCircle, ExternalLink } from 'lucide-react';
+import { MessageCircle, ArrowRight, Copy, Sparkles, Eye, X, Zap, Search, HelpCircle, ExternalLink, Globe } from 'lucide-react';
 import { getAuthToken, getCurrentUser, authFetch, logout } from '@/utils/auth';
+import { detectMarketplace, MARKETPLACE_LIST } from '@/utils/amazon';
 
 export default function CreateAffiliateLinkPage() {
     const router = useRouter();
@@ -50,6 +51,7 @@ export default function CreateAffiliateLinkPage() {
     }, [router]);
     const [amazonUrl, setAmazonUrl] = useState('');
     const [selectedCountry, setSelectedCountry] = useState('🇺🇸');
+    const [detectedInfo, setDetectedInfo] = useState(null);
     const [customSlug, setCustomSlug] = useState('');
     const [showCustomSlug, setShowCustomSlug] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
@@ -57,14 +59,57 @@ export default function CreateAffiliateLinkPage() {
     const [createdLinkItem, setCreatedLinkItem] = useState(null);
     const [toastMsg, setToastMsg] = useState(null);
     const [copiedType, setCopiedType] = useState(null);
-    const marketplaces = [
-        { code: '🇺🇸', name: 'United States', domain: '.com' },
-        { code: '🇬🇧', name: 'United Kingdom', domain: '.co.uk' },
-        { code: '🇨🇦', name: 'Canada', domain: '.ca' },
-        { code: '🇩🇪', name: 'Germany', domain: '.de' },
-        { code: '🇮🇳', name: 'India', domain: '.in' },
-        { code: '🇦🇺', name: 'Australia', domain: '.com.au' },
-    ];
+
+    // Primary marketplace chips for quick access
+    const primaryCodes = ['US', 'GB', 'CA', 'DE', 'FR', 'IT', 'ES'];
+    const primaryMarketplaces = MARKETPLACE_LIST.filter(m => primaryCodes.includes(m.code));
+
+    // Handle real-time detection as user pastes or types any Amazon link
+    const handleUrlChange = (value) => {
+        setAmazonUrl(value);
+        const trimmed = value.trim();
+        if (!trimmed) {
+            setDetectedInfo(null);
+            return;
+        }
+
+        const isShortLink =
+            trimmed.includes('amzn.to') ||
+            trimmed.includes('a.co') ||
+            trimmed.includes('amzn.eu') ||
+            trimmed.includes('amzn.asia') ||
+            trimmed.includes('amzn.in') ||
+            trimmed.includes('amz.run');
+
+        const isAsin = /^[A-Z0-9]{10}$/i.test(trimmed);
+
+        if (isShortLink) {
+            setDetectedInfo({
+                type: 'shortlink',
+                message: 'Amazon Shortlink detected (amzn.to / a.co) • Origin marketplace will be automatically resolved on generation',
+            });
+            return;
+        }
+
+        if (isAsin) {
+            setDetectedInfo({
+                type: 'asin',
+                message: `Product ASIN (${trimmed.toUpperCase()}) detected • Target marketplace: ${selectedCountry}`,
+            });
+            return;
+        }
+
+        // Detect marketplace from URL domain
+        const market = detectMarketplace(trimmed);
+        if (market) {
+            setSelectedCountry(market.flag);
+            setDetectedInfo({
+                type: 'detected',
+                market,
+                message: `Auto-Detected: ${market.flag} ${market.name} (${market.domain.replace('www.', '')}) • Currency: ${market.currencySymbol} • Auto Affiliate Tag Attached`,
+            });
+        }
+    };
     const [linksList, setLinksList] = useState([]);
     const showToast = (msg) => {
         setToastMsg(msg);
@@ -114,7 +159,8 @@ export default function CreateAffiliateLinkPage() {
                 setLinksList((prev) => [data.link, ...prev]);
                 setAmazonUrl('');
                 setCustomSlug('');
-                showToast('Affiliate tracking link & showcase page generated successfully!');
+                setDetectedInfo(null);
+                showToast(`Affiliate link & showcase generated for ${data.link.country || ''} marketplace!`);
             }
             else {
                 showToast(data.error || 'Failed to create affiliate link');
@@ -242,49 +288,149 @@ export default function CreateAffiliateLinkPage() {
 
               <form onSubmit={handleCreateLink} style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
                 
-                {/* Marketplace Domain Chips */}
+                {/* Marketplace Domain Chips & Global Selector */}
                 <div>
-                  <label style={{ fontSize: '0.8125rem', fontWeight: 700, color: '#475569', display: 'block', marginBottom: '0.5rem' }}>
-                    Select Target Marketplace
-                  </label>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem' }}>
-                    {marketplaces.map((m) => {
-            const isSelected = selectedCountry === m.code;
-            return (<button key={m.code} type="button" onClick={() => setSelectedCountry(m.code)} style={{
-                    padding: '0.375rem 0.75rem',
-                    borderRadius: '8px',
-                    border: isSelected ? '1.5px solid #06B6D4' : '1px solid #E2E8F0',
-                    backgroundColor: isSelected ? '#ECFEFF' : '#FFFFFF',
-                    color: isSelected ? '#0891B2' : '#475569',
-                    fontWeight: isSelected ? 700 : 600,
-                    fontSize: '0.8125rem',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '0.375rem',
-                    transition: 'all 0.15s'
-                }}>
-                          <span>{m.code}</span>
-                          <span>{m.domain}</span>
-                        </button>);
-        })}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                    <label style={{ fontSize: '0.8125rem', fontWeight: 700, color: '#475569' }}>
+                      Target Marketplace (Auto-Detected from URL)
+                    </label>
+                    <span style={{ fontSize: '0.75rem', color: '#0891B2', fontWeight: 600 }}>
+                      {MARKETPLACE_LIST.length} Global Stores Supported
+                    </span>
+                  </div>
+
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem', alignItems: 'center' }}>
+                    {primaryMarketplaces.map((m) => {
+                      const isSelected = selectedCountry === m.flag || selectedCountry === m.code;
+                      return (
+                        <button
+                          key={m.code}
+                          type="button"
+                          onClick={() => {
+                            setSelectedCountry(m.flag);
+                            if (amazonUrl) handleUrlChange(amazonUrl);
+                          }}
+                          style={{
+                            padding: '0.375rem 0.75rem',
+                            borderRadius: '8px',
+                            border: isSelected ? '1.5px solid #06B6D4' : '1px solid #E2E8F0',
+                            backgroundColor: isSelected ? '#ECFEFF' : '#FFFFFF',
+                            color: isSelected ? '#0891B2' : '#475569',
+                            fontWeight: isSelected ? 700 : 600,
+                            fontSize: '0.8125rem',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '0.375rem',
+                            transition: 'all 0.15s',
+                          }}
+                          title={`${m.name} (${m.domain})`}
+                        >
+                          <span>{m.flag}</span>
+                          <span>{m.domain.replace('www.amazon', '')}</span>
+                        </button>
+                      );
+                    })}
+
+                    {/* If selected country is outside the top primary list, render it as an active chip */}
+                    {!primaryMarketplaces.some((m) => m.flag === selectedCountry || m.code === selectedCountry) && (
+                      (() => {
+                        const activeOther = MARKETPLACE_LIST.find((m) => m.flag === selectedCountry || m.code === selectedCountry);
+                        return activeOther ? (
+                          <button
+                            type="button"
+                            style={{
+                              padding: '0.375rem 0.75rem',
+                              borderRadius: '8px',
+                              border: '1.5px solid #06B6D4',
+                              backgroundColor: '#ECFEFF',
+                              color: '#0891B2',
+                              fontWeight: 700,
+                              fontSize: '0.8125rem',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '0.375rem',
+                            }}
+                          >
+                            <span>{activeOther.flag}</span>
+                            <span>{activeOther.name}</span>
+                          </button>
+                        ) : null;
+                      })()
+                    )}
+
+                    {/* More Countries Dropdown */}
+                    <select
+                      value={selectedCountry}
+                      onChange={(e) => {
+                        setSelectedCountry(e.target.value);
+                      }}
+                      style={{
+                        padding: '0.375rem 0.625rem',
+                        borderRadius: '8px',
+                        border: '1px solid #CBD5E1',
+                        backgroundColor: '#F8FAFC',
+                        color: '#334155',
+                        fontSize: '0.8125rem',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        outline: 'none',
+                      }}
+                    >
+                      <option value="" disabled>More Global Amazon Stores...</option>
+                      {MARKETPLACE_LIST.map((m) => (
+                        <option key={m.code} value={m.flag}>
+                          {m.flag} {m.name} ({m.domain.replace('www.', '')})
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
 
-                {/* URL Input Box */}
+                {/* URL Input Box with Real-Time Detection */}
                 <div className="input-group">
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.375rem' }}>
                     <label style={{ color: '#0F172A', fontWeight: 800, fontSize: '0.875rem' }}>
                       Amazon Product URL or ASIN
                     </label>
                     <span style={{ fontSize: '0.75rem', color: '#10B981', fontWeight: 700 }}>
-                      ✓ Auto Tag Attached
+                      ✓ Auto-Detects Country & Tags
                     </span>
                   </div>
 
-                  <input type="text" placeholder="https://www.amazon.com/dp/B08X123456..." value={amazonUrl} onChange={(e) => setAmazonUrl(e.target.value)} className="input-field" style={{ fontSize: '0.875rem' }}/>
+                  <input
+                    type="text"
+                    placeholder="Paste link from any Amazon store (e.g. amazon.com, amazon.co.uk, amazon.de, amazon.ca...)"
+                    value={amazonUrl}
+                    onChange={(e) => handleUrlChange(e.target.value)}
+                    className="input-field"
+                    style={{ fontSize: '0.875rem' }}
+                  />
+
+                  {/* Live Detection Notification Pill */}
+                  {detectedInfo && (
+                    <div
+                      style={{
+                        marginTop: '0.5rem',
+                        padding: '0.5rem 0.75rem',
+                        borderRadius: '8px',
+                        backgroundColor: detectedInfo.type === 'detected' ? '#ECFEFF' : '#FFFBEB',
+                        border: `1px solid ${detectedInfo.type === 'detected' ? '#A5F3FC' : '#FDE68A'}`,
+                        color: detectedInfo.type === 'detected' ? '#0891B2' : '#B45309',
+                        fontSize: '0.8125rem',
+                        fontWeight: 600,
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '0.5rem',
+                      }}
+                    >
+                      <span style={{ fontSize: '1rem' }}>{detectedInfo.type === 'detected' ? '✨' : '⚡'}</span>
+                      <span>{detectedInfo.message}</span>
+                    </div>
+                  )}
+
                   <span style={{ fontSize: '0.7813rem', color: '#64748B', marginTop: '0.375rem', display: 'block' }}>
-                    Paste the full Amazon item URL from browser or Amazon app share link.
+                    Paste product URL from any country, short link (amzn.to / a.co / amzn.eu), or raw 10-character ASIN.
                   </span>
                 </div>
 

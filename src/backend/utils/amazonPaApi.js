@@ -25,17 +25,23 @@ const MARKETPLACE_CONFIG = {
         marketplace: 'www.amazon.de',
         countryFlag: '🇩🇪',
     },
-    'www.amazon.in': {
-        host: 'webservices.amazon.in',
+    'www.amazon.fr': {
+        host: 'webservices.amazon.fr',
         region: 'eu-west-1',
-        marketplace: 'www.amazon.in',
-        countryFlag: '🇮🇳',
+        marketplace: 'www.amazon.fr',
+        countryFlag: '🇫🇷',
     },
-    'www.amazon.com.au': {
-        host: 'webservices.amazon.com.au',
-        region: 'us-west-2',
-        marketplace: 'www.amazon.com.au',
-        countryFlag: '🇦🇺',
+    'www.amazon.it': {
+        host: 'webservices.amazon.it',
+        region: 'eu-west-1',
+        marketplace: 'www.amazon.it',
+        countryFlag: '🇮🇹',
+    },
+    'www.amazon.es': {
+        host: 'webservices.amazon.es',
+        region: 'eu-west-1',
+        marketplace: 'www.amazon.es',
+        countryFlag: '🇪🇸',
     },
 };
 /**

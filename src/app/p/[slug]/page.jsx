@@ -3,6 +3,8 @@ import React, { useState, useEffect, use } from 'react';
 import Link from 'next/link';
 import { ShoppingBag, Star, CheckCircle, ShieldCheck, Copy, MessageCircle, ExternalLink, ArrowLeft, Truck, Award } from 'lucide-react';
 import Toast from '@/components/Toast';
+import { detectMarketplace } from '@/utils/amazon';
+
 export default function ProductShowcasePage({ params }) {
     const { slug } = use(params);
     const [product, setProduct] = useState(null);
@@ -69,12 +71,13 @@ export default function ProductShowcasePage({ params }) {
         asin: slug.toUpperCase(),
         features: [
             'Genuine Amazon verified quality guaranteed product',
-            'Eligible for Prime 2-Day Fast Free Shipping',
+            'Eligible for Prime Fast Free Shipping',
             'Over 1,000+ positive customer ratings & reviews',
             '30-day money back return policy via Amazon'
         ]
     };
-    const directBuyUrl = item.shortUrl || (item.shortSlug ? `/r/${item.shortSlug}` : (item.affiliateUrl || item.destinationUrl || `https://www.amazon.com/dp/${item.asin || slug}?tag=hk80c-20`));
+    const market = detectMarketplace(item.country || item.destinationUrl);
+    const directBuyUrl = item.shortUrl || (item.shortSlug ? `/r/${item.shortSlug}` : (item.affiliateUrl || item.destinationUrl || `https://${market.domain}/dp/${item.asin || slug}`));
     const shareableUrl = typeof window !== 'undefined' ? window.location.href : `https://linkcraft.dev/p/${slug}`;
     const handleCopyLink = () => {
         navigator.clipboard.writeText(shareableUrl);
@@ -90,7 +93,7 @@ export default function ProductShowcasePage({ params }) {
         "@type": "Product",
         name: item.name,
         image: [item.imageUrl],
-        description: `Buy ${item.name} on Amazon via LinkCraft. Verified ratings, fast Prime delivery, and best prices.`,
+        description: `Buy ${item.name} on Amazon ${market.name} via LinkCraft. Verified ratings, fast Prime delivery, and best prices.`,
         sku: item.asin || slug,
         mpn: item.asin || slug,
         brand: {
@@ -105,8 +108,8 @@ export default function ProductShowcasePage({ params }) {
         offers: {
             "@type": "Offer",
             url: directBuyUrl,
-            priceCurrency: "USD",
-            price: item.price ? item.price.replace('$', '') : "29.99",
+            priceCurrency: market.currencyCode || "USD",
+            price: item.price ? item.price.replace(/[^0-9.]/g, '') : "29.99",
             priceValidUntil: "2026-12-31",
             itemCondition: "https://schema.org/NewCondition",
             availability: "https://schema.org/InStock",
@@ -129,7 +132,7 @@ export default function ProductShowcasePage({ params }) {
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', backgroundColor: 'rgba(255,255,255,0.1)', padding: '0.375rem 0.875rem', borderRadius: '99px', fontSize: '0.8125rem', fontWeight: 600 }}>
           <ShieldCheck size={16} color="#10B981"/>
-          <span>Verified Amazon Affiliate Partner</span>
+          <span>Verified Amazon Affiliate Partner ({market.flag} {market.code})</span>
         </div>
       </header>
 
@@ -141,8 +144,8 @@ export default function ProductShowcasePage({ params }) {
           <div>
             <div className="product-image-container" style={{ position: 'relative', borderRadius: '16px', overflow: 'hidden', backgroundColor: '#F8FAFC', border: '1px solid #F1F5F9', display: 'flex', alignItems: 'center', justifyContent: 'center', height: '380px' }}>
               <img src={item.imageUrl} alt={item.name} style={{ maxWidth: '90%', maxHeight: '90%', objectFit: 'contain' }}/>
-              <span style={{ position: 'absolute', top: '1rem', left: '1rem', backgroundColor: '#0F172A', color: '#FFFFFF', padding: '0.25rem 0.75rem', borderRadius: '99px', fontSize: '0.75rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
-                <span>{item.country || '🇺🇸'}</span> Amazon Marketplace
+              <span style={{ position: 'absolute', top: '1rem', left: '1rem', backgroundColor: '#0F172A', color: '#FFFFFF', padding: '0.25rem 0.75rem', borderRadius: '99px', fontSize: '0.75rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                <span>{market.flag}</span> <span>{market.name}</span>
               </span>
               <span style={{ position: 'absolute', top: '1rem', right: '1rem', backgroundColor: '#F59E0B', color: '#FFFFFF', padding: '0.25rem 0.75rem', borderRadius: '99px', fontSize: '0.75rem', fontWeight: 800 }}>
                 SAVE 20%
