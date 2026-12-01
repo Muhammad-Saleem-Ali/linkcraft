@@ -85,6 +85,12 @@ export async function runMigrations() {
         created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
       );
     `);
+        // Existing Prisma-managed tables required a user even for unassigned Amazon earnings.
+        await client.query(`ALTER TABLE earnings_reports
+            ALTER COLUMN user_id DROP NOT NULL,
+            ADD COLUMN IF NOT EXISTS import_key TEXT`);
+        await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS earnings_reports_import_key_key
+            ON earnings_reports(import_key)`);
         // 5. Payouts Table
         await client.query(`
       CREATE TABLE IF NOT EXISTS payouts (
@@ -125,7 +131,29 @@ export async function runMigrations() {
         created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
       );
     `);
+        // 8. Amazon Affiliate Tags & Marketplaces
+        await client.query(`
+      CREATE TABLE IF NOT EXISTS amazon_tags (
+        id SERIAL PRIMARY KEY,
+        country_code VARCHAR(10) UNIQUE NOT NULL,
+        country_name VARCHAR(100) NOT NULL,
+        flag VARCHAR(20) DEFAULT '🌐',
+        domain VARCHAR(100) NOT NULL,
+        match_domains JSONB DEFAULT '[]'::jsonb,
+        tag VARCHAR(100) NOT NULL,
+        currency_symbol VARCHAR(20) DEFAULT '$',
+        currency_code VARCHAR(20) DEFAULT 'USD',
+        default_price VARCHAR(50) DEFAULT '$29.99',
+        default_original_price VARCHAR(50) DEFAULT '$39.99',
+        is_active BOOLEAN DEFAULT TRUE,
+        is_primary BOOLEAN DEFAULT FALSE,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
         // Create helpful indices
+        await client.query(`CREATE INDEX IF NOT EXISTS idx_amazon_tags_code ON amazon_tags(country_code);`);
+        await client.query(`CREATE INDEX IF NOT EXISTS idx_amazon_tags_active ON amazon_tags(is_active);`);
         await client.query(`CREATE INDEX IF NOT EXISTS idx_affiliate_links_slug ON affiliate_links(short_slug);`);
         await client.query(`CREATE INDEX IF NOT EXISTS idx_affiliate_links_user ON affiliate_links(user_id);`);
         await client.query(`CREATE INDEX IF NOT EXISTS idx_link_clicks_slug ON link_clicks(short_slug);`);

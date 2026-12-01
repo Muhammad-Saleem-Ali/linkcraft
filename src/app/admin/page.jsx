@@ -1,5 +1,5 @@
 'use client';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import AdminHeader from '@/components/AdminHeader';
 import AdminOverviewTab from '@/components/AdminOverviewTab';
@@ -7,8 +7,9 @@ import AdminUsersTab from '@/components/AdminUsersTab';
 import AdminReportsTab from '@/components/AdminReportsTab';
 import AdminPayoutsTab from '@/components/AdminPayoutsTab';
 import AdminLinksTab from '@/components/AdminLinksTab';
+import AdminTagsTab from '@/components/AdminTagsTab';
 import Toast from '@/components/Toast';
-import { authFetch, getCurrentUser, getAuthToken, logout } from '@/utils/auth';
+import { authFetch, getCurrentUser, getAuthToken } from '@/utils/auth';
 
 export default function AdminPage() {
     const router = useRouter();
@@ -19,7 +20,9 @@ export default function AdminPage() {
     const [reports, setReports] = useState(null);
     const [payouts, setPayouts] = useState([]);
     const [links, setLinks] = useState([]);
-    const [loading, setLoading] = useState(true);
+    const [tags, setTags] = useState([]);
+    const latestRefresh = useRef(0);
+    const [reportsFailed, setReportsFailed] = useState(false);
     const [toastMsg, setToastMsg] = useState(null);
 
     const showToast = (msg) => {
@@ -27,57 +30,33 @@ export default function AdminPage() {
         setTimeout(() => setToastMsg(null), 3200);
     };
 
-    const loadAdminData = async () => {
-        try {
-            const [overviewRes, usersRes, reportsRes, payoutsRes, linksRes] = await Promise.all([
-                authFetch('/api/admin/overview'),
-                authFetch('/api/admin/users'),
-                authFetch('/api/admin/reports'),
-                authFetch('/api/admin/payouts'),
-                authFetch('/api/admin/links'),
-            ]);
-
-            if (overviewRes.status === 401) {
-                logout();
-                return;
+    const loadAdminData = useCallback(() => {
+        const refresh = ++latestRefresh.current;
+        return Promise.all(
+            ['overview', 'users', 'reports', 'payouts', 'links', 'tags'].map(async (resource) => {
+                try {
+                    const response = await authFetch(`/api/admin/${resource}`);
+                    if (resource === 'overview' && response.status === 403) router.replace('/dashboard');
+                    return response.ok ? await response.json() : null;
+                } catch (error) {
+                    console.error(`Could not refresh admin ${resource}`, error);
+                    return null;
+                }
+            })
+        ).then(([overview, partners, report, withdrawals, linkList, marketplaces]) => {
+            if (refresh !== latestRefresh.current) return;
+            if (overview?.success) {
+                setMetrics(overview.metrics);
+                setTopPartners(overview.topPartners || []);
             }
-            if (overviewRes.status === 403) {
-                router.replace('/dashboard');
-                return;
-            }
-
-            const [overviewData, usersData, reportsData, payoutsData, linksData] = await Promise.all([
-                overviewRes.json(),
-                usersRes.json(),
-                reportsRes.json(),
-                payoutsRes.json(),
-                linksRes.json(),
-            ]);
-
-            if (overviewData.success) {
-                setMetrics(overviewData.metrics);
-                setTopPartners(overviewData.topPartners || []);
-            }
-            if (usersData.success) {
-                setUsers(usersData.users || []);
-            }
-            if (reportsData.success) {
-                setReports(reportsData);
-            }
-            if (payoutsData.success) {
-                setPayouts(payoutsData.payouts || []);
-            }
-            if (linksData.success) {
-                setLinks(linksData.links || []);
-            }
-        }
-        catch (err) {
-            console.error('Error loading admin data:', err);
-        }
-        finally {
-            setLoading(false);
-        }
-    };
+            if (partners?.success) setUsers(partners.users || []);
+            setReportsFailed(!report?.success);
+            if (report?.success) setReports(report);
+            if (withdrawals?.success) setPayouts(withdrawals.payouts || []);
+            if (linkList?.success) setLinks(linkList.links || []);
+            if (marketplaces?.success) setTags(marketplaces.tags || []);
+        });
+    }, [router]);
 
     useEffect(() => {
         const token = getAuthToken();
@@ -91,7 +70,7 @@ export default function AdminPage() {
             return;
         }
         loadAdminData();
-    }, [router]);
+    }, [router, loadAdminData]);
 
     useEffect(() => {
         // Subscribe to SSE real-time stream
@@ -101,31 +80,26 @@ export default function AdminPage() {
                 const data = JSON.parse(event.data);
                 if (data.type === 'LINK_CREATED') {
                     setLinks((prev) => [data.link, ...prev]);
-                    if (metrics) {
-                        setMetrics((prev) => prev ? { ...prev, totalLinks: prev.totalLinks + 1 } : prev);
-                    }
+                    setMetrics((prev) => prev ? { ...prev, totalLinks: prev.totalLinks + 1 } : prev);
                 }
                 else if (data.type === 'CLICK_REGISTERED') {
                     setLinks((prev) => prev.map((l) => (l.shortSlug === data.slug ? { ...l, clicks: l.clicks + 1, views: l.views + 1 } : l)));
-                    if (metrics) {
-                        setMetrics((prev) => prev
-                            ? {
-                                ...prev,
-                                totalClicks: prev.totalClicks + 1,
-                                totalViews: prev.totalViews + 1,
-                            }
-                            : prev);
-                    }
+                    setMetrics((prev) => prev
+                        ? { ...prev, totalClicks: prev.totalClicks + 1, totalViews: prev.totalViews + 1 }
+                        : prev);
+                }
+                else if (data.type === 'EARNINGS_UPDATED') {
+                    loadAdminData();
                 }
             }
-            catch (e) {
+            catch {
                 // SSE parse error
             }
         };
         return () => {
             eventSource.close();
         };
-    }, []);
+    }, [loadAdminData]);
     const handleUpdateStatus = async (userId, newStatus) => {
         const res = await authFetch(`/api/admin/users/${userId}/status`, {
             method: 'PUT',
@@ -187,9 +161,11 @@ export default function AdminPage() {
       <main style={{ maxWidth: '1180px', margin: '0 auto', padding: '2rem 1.25rem' }}>
         {activeTab === 'overview' && (<AdminOverviewTab metrics={metrics} topPartners={topPartners} onNavigateTab={setActiveTab} showToast={showToast}/>)}
 
+        {activeTab === 'tags' && (<AdminTagsTab tags={tags} onRefresh={loadAdminData} showToast={showToast}/>)}
+
         {activeTab === 'users' && (<AdminUsersTab users={users} onUpdateStatus={handleUpdateStatus} onUpdateCommission={handleUpdateCommission} onCreateUser={handleCreateUser} showToast={showToast}/>)}
 
-        {activeTab === 'reports' && (<AdminReportsTab reports={reports} showToast={showToast} onRefresh={loadAdminData}/>)}
+        {activeTab === 'reports' && (<AdminReportsTab reports={reports} reportsFailed={reportsFailed} users={users} showToast={showToast} onRefresh={loadAdminData}/>)}
 
         {activeTab === 'payouts' && (<AdminPayoutsTab payouts={payouts} onProcessPayout={handleProcessPayout} showToast={showToast}/>)}
 

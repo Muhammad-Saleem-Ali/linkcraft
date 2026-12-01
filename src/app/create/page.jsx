@@ -59,10 +59,23 @@ export default function CreateAffiliateLinkPage() {
     const [createdLinkItem, setCreatedLinkItem] = useState(null);
     const [toastMsg, setToastMsg] = useState(null);
     const [copiedType, setCopiedType] = useState(null);
+    const [marketplaceList, setMarketplaceList] = useState(MARKETPLACE_LIST);
+
+    // Fetch dynamic marketplaces configured in Admin Panel
+    useEffect(() => {
+        fetch('/api/amazon/marketplaces')
+            .then(res => res.json())
+            .then(data => {
+                if (data && data.success && Array.isArray(data.marketplaces) && data.marketplaces.length > 0) {
+                    setMarketplaceList(data.marketplaces);
+                }
+            })
+            .catch(() => {});
+    }, []);
 
     // Primary marketplace chips for quick access
     const primaryCodes = ['US', 'GB', 'CA', 'DE', 'FR', 'IT', 'ES'];
-    const primaryMarketplaces = MARKETPLACE_LIST.filter(m => primaryCodes.includes(m.code));
+    const primaryMarketplaces = marketplaceList.filter(m => primaryCodes.includes(m.code));
 
     // Handle real-time detection as user pastes or types any Amazon link
     const handleUrlChange = (value) => {
@@ -295,7 +308,7 @@ export default function CreateAffiliateLinkPage() {
                       Target Marketplace (Auto-Detected from URL)
                     </label>
                     <span style={{ fontSize: '0.75rem', color: '#0891B2', fontWeight: 600 }}>
-                      {MARKETPLACE_LIST.length} Global Stores Supported
+                      {marketplaceList.length} Global Stores Supported
                     </span>
                   </div>
 
@@ -335,7 +348,7 @@ export default function CreateAffiliateLinkPage() {
                     {/* If selected country is outside the top primary list, render it as an active chip */}
                     {!primaryMarketplaces.some((m) => m.flag === selectedCountry || m.code === selectedCountry) && (
                       (() => {
-                        const activeOther = MARKETPLACE_LIST.find((m) => m.flag === selectedCountry || m.code === selectedCountry);
+                        const activeOther = marketplaceList.find((m) => m.flag === selectedCountry || m.code === selectedCountry);
                         return activeOther ? (
                           <button
                             type="button"
@@ -378,7 +391,7 @@ export default function CreateAffiliateLinkPage() {
                       }}
                     >
                       <option value="" disabled>More Global Amazon Stores...</option>
-                      {MARKETPLACE_LIST.map((m) => (
+                      {marketplaceList.map((m) => (
                         <option key={m.code} value={m.flag}>
                           {m.flag} {m.name} ({m.domain.replace('www.', '')})
                         </option>

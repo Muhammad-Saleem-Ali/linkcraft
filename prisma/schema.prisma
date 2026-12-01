@@ -86,7 +86,8 @@ model LinkClick {
 
 model EarningsReport {
   id               Int            @id @default(autoincrement()) @map("id")
-  userId           String         @map("user_id")
+  userId           String?        @map("user_id")
+  importKey        String?        @unique @map("import_key")
   linkId           String?        @map("link_id")
   month            String         @map("month")
   productName      String         @map("product_name")
@@ -99,7 +100,7 @@ model EarningsReport {
   country          String         @default("US") @map("country")
   createdAt        DateTime       @default(now()) @map("created_at")
 
-  user             User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user             User?          @relation(fields: [userId], references: [id], onDelete: Cascade)
   link             AffiliateLink? @relation(fields: [linkId], references: [id], onDelete: SetNull)
 
   @@map("earnings_reports")

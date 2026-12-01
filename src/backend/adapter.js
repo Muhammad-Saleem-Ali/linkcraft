@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import { runMigrations } from './db/migrate.js';
 import { seedDatabase } from './db/seed.js';
 import { query as dbQuery } from './db/index.js';
+import { refreshMarketplacesFromDb } from './utils/amazon.js';
 
 let dbInitialized = false;
 
@@ -11,6 +12,7 @@ async function ensureDbInit() {
         try {
             await runMigrations();
             await seedDatabase();
+            await refreshMarketplacesFromDb(dbQuery);
             dbInitialized = true;
         } catch (err) {
             console.warn('DB auto-initialization message:', err.message);

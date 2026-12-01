@@ -2,6 +2,11 @@ import { fetchProductFromPaApi, isPaApiConfigured } from './amazonPaApi.js';
 import { fetchProductFromCreatorsApi, isCreatorsApiConfigured } from './amazonCreatorsApi.js';
 
 /**
+ * Dynamic affiliate tags cache loaded from PostgreSQL
+ */
+export const DYNAMIC_TAGS = {};
+
+/**
  * Comprehensive global catalog of official Amazon marketplaces worldwide
  */
 export const MARKETPLACES = {
@@ -112,6 +117,59 @@ export const MARKETPLACE_LIST = Object.values(MARKETPLACES).filter(
 export const REGIONAL_MARKETPLACES = MARKETPLACES;
 
 /**
+ * Loads dynamic marketplaces and custom tags from PostgreSQL amazon_tags table
+ */
+export async function refreshMarketplacesFromDb(queryFn) {
+    if (!queryFn) return MARKETPLACE_LIST;
+    try {
+        const res = await queryFn('SELECT * FROM amazon_tags WHERE is_active = true ORDER BY is_primary DESC, country_name ASC');
+        if (res && res.rows && res.rows.length > 0) {
+            for (const row of res.rows) {
+                DYNAMIC_TAGS[row.country_code] = row.tag;
+
+                let matchDomains = [];
+                try {
+                    matchDomains = typeof row.match_domains === 'string'
+                        ? JSON.parse(row.match_domains)
+                        : (Array.isArray(row.match_domains) ? row.match_domains : [row.domain.replace('www.', '')]);
+                } catch {
+                    matchDomains = [row.domain.replace('www.', '')];
+                }
+
+                MARKETPLACES[row.country_code] = {
+                    id: row.id,
+                    code: row.country_code,
+                    flag: row.flag || '🌐',
+                    name: row.country_name,
+                    domain: row.domain,
+                    matchDomains,
+                    tagEnv: `AMAZON_TAG_${row.country_code}`,
+                    defaultTag: row.tag,
+                    tag: row.tag,
+                    currencySymbol: row.currency_symbol || '$',
+                    currencyCode: row.currency_code || 'USD',
+                    defaultPrice: row.default_price || '$29.99',
+                    defaultOriginalPrice: row.default_original_price || '$39.99',
+                    isPrimary: Boolean(row.is_primary),
+                    isActive: Boolean(row.is_active),
+                };
+            }
+            if (MARKETPLACES.GB) MARKETPLACES.UK = MARKETPLACES.GB;
+
+            const newMarketplaces = Object.values(MARKETPLACES).filter(
+                (item, index, self) => index === self.findIndex((t) => t.code === item.code)
+            );
+            MARKETPLACE_LIST.length = 0;
+            MARKETPLACE_LIST.push(...newMarketplaces);
+            return MARKETPLACE_LIST;
+        }
+    } catch (err) {
+        // Table may not exist yet during initial boot
+    }
+    return MARKETPLACE_LIST;
+}
+
+/**
  * Detect which Amazon marketplace a given URL, domain, or country string belongs to
  */
 export function detectMarketplace(input) {
@@ -131,18 +189,15 @@ export function detectMarketplace(input) {
     }
 
     // 3. Domain match from URL (multi-part TLDs checked first to avoid false '.com' matches)
-    const prioritizedMarketplaces = [
-        MARKETPLACES.GB, // amazon.co.uk
-        MARKETPLACES.CA, // amazon.ca
-        MARKETPLACES.DE, // amazon.de
-        MARKETPLACES.FR, // amazon.fr
-        MARKETPLACES.IT, // amazon.it
-        MARKETPLACES.ES, // amazon.es
-        MARKETPLACES.US, // amazon.com
-    ];
+    const prioritizedMarketplaces = [...MARKETPLACE_LIST].sort((a, b) => {
+        // Compound domains like .co.uk or .com.au checked before simple .com
+        if (a.domain.includes('.com') && !a.domain.match(/\.com\.[a-z]+/i)) return 1;
+        if (b.domain.includes('.com') && !b.domain.match(/\.com\.[a-z]+/i)) return -1;
+        return 0;
+    });
 
     for (const item of prioritizedMarketplaces) {
-        for (const pattern of item.matchDomains) {
+        for (const pattern of item.matchDomains || [item.domain.replace('www.', '')]) {
             if (clean.includes(pattern)) {
                 return item;
             }
@@ -154,12 +209,21 @@ export function detectMarketplace(input) {
 
 /**
  * Get the proper Amazon affiliate tag for a given marketplace
+ * Prioritizes tags configured dynamically in the Admin Panel / PostgreSQL database!
  */
 export function getAffiliateTagForMarketplace(market) {
-    const masterTag = (process.env.AMAZON_PARTNER_TAG || 'hk80c-20').trim();
+    const masterTag = (DYNAMIC_TAGS.US || process.env.AMAZON_PARTNER_TAG || 'hk80c-20').trim();
     if (!market) return masterTag;
 
-    // 1. Direct environment variable for this marketplace (e.g. AMAZON_TAG_UK, AMAZON_TAG_CA, etc.)
+    // 1. Direct tag from Database / Admin Panel (highest priority)
+    if (DYNAMIC_TAGS[market.code]) {
+        return DYNAMIC_TAGS[market.code].trim();
+    }
+    if (market.tag && market.tag.trim()) {
+        return market.tag.trim();
+    }
+
+    // 2. Direct environment variable for this marketplace
     const regionalTag = market.tagEnv ? process.env[market.tagEnv] : null;
     if (regionalTag && regionalTag.trim()) {
         return regionalTag.trim();
@@ -172,7 +236,7 @@ export function getAffiliateTagForMarketplace(market) {
         return process.env.AMAZON_TAG_US.trim();
     }
 
-    // 2. Official Associate Tracking IDs per marketplace
+    // 3. Official Associate Tracking IDs per marketplace (default fallback)
     switch (market.code) {
         case 'CA':
             return 'hk80a-20';
@@ -189,7 +253,7 @@ export function getAffiliateTagForMarketplace(market) {
             return 'hk80ce-21';
         case 'US':
         default:
-            return masterTag;
+            return market.defaultTag || masterTag;
     }
 }
 

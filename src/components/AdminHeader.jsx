@@ -2,12 +2,13 @@
 import React, { useState, useRef, useEffect } from 'react';
 import Link from 'next/link';
 import { logout } from '../utils/auth.js';
-import { ShieldCheck, LayoutDashboard, Users, FileBarChart, CreditCard, Link2, LogOut, ChevronDown, RefreshCw, ExternalLink } from 'lucide-react';
+import { ShieldCheck, LayoutDashboard, Users, FileBarChart, CreditCard, Link2, Tag, LogOut, ChevronDown, RefreshCw, ExternalLink } from 'lucide-react';
 export default function AdminHeader({ activeTab, setActiveTab, onRefresh, pendingApprovals = 0, pendingPayouts = 0, }) {
     const [isMenuOpen, setIsMenuOpen] = useState(false);
     const dropdownRef = useRef(null);
     const tabs = [
         { id: 'overview', label: 'Platform Overview', icon: LayoutDashboard },
+        { id: 'tags', label: 'Amazon Tags', icon: Tag },
         { id: 'users', label: 'Affiliates Management', icon: Users, badge: pendingApprovals > 0 ? pendingApprovals : undefined },
         { id: 'reports', label: 'Reports & Revenue', icon: FileBarChart },
         { id: 'payouts', label: 'Payout Approvals', icon: CreditCard, badge: pendingPayouts > 0 ? pendingPayouts : undefined },

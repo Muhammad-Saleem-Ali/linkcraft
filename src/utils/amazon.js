@@ -6,6 +6,8 @@ export {
     REGIONAL_MARKETPLACES,
     MARKETPLACES,
     MARKETPLACE_LIST,
+    DYNAMIC_TAGS,
+    refreshMarketplacesFromDb,
     detectMarketplace,
     getAffiliateTagForMarketplace,
     detectVisitorCountry,

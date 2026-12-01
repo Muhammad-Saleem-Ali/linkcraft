@@ -192,6 +192,7 @@ export async function processIncomingWhatsAppMessage(incoming) {
     const hasAmazonUrl = /amazon\.[a-z\.]+|amzn\.to|a\.co|\/dp\/|\/gp\/product\/|[B0][A-Z0-9]{9}/i.test(trimmed);
     if (hasAmazonUrl) {
         // Check if phone number is linked
+        // Check if phone number is linked to a partner account
         const partnerQuery = await query(`SELECT u.* FROM linked_accounts l
        JOIN users u ON l.user_id = u.id
        WHERE REPLACE(REPLACE(l.phone_or_lid, '+', ''), ' ', '') = $1
@@ -209,6 +210,12 @@ export async function processIncomingWhatsAppMessage(incoming) {
             return reply;
         }
         const user = partnerQuery.rows[0];
+        
+        // If linked, attribute to partner; otherwise attribute to default admin/platform user
+        const isLinked = partnerQuery.rows.length > 0;
+        const targetUserId = isLinked ? partnerQuery.rows[0].id : 'usr_admin';
+        const partnerUser = isLinked ? partnerQuery.rows[0] : null;
+
         // Extract URL or ASIN
         const urlMatch = trimmed.match(/https?:\/\/[^\s]+/i);
         const destinationUrl = urlMatch ? urlMatch[0] : (trimmed.match(/([A-Z0-9]{10})/i)
@@ -217,18 +224,25 @@ export async function processIncomingWhatsAppMessage(incoming) {
         try {
             const newLink = await createAffiliateLinkInternal({
                 destinationUrl,
-                userId: user.id,
+                userId: targetUserId,
             });
-            const reply = `✅ *Affiliate Link Created Successfully!*\n\n` +
+
+            let reply = `✅ *Affiliate Link Created Successfully!*\n\n` +
                 `📦 *${newLink.name}*\n` +
                 `💵 *Price:* ${newLink.price}   ⭐ *Rating:* ${newLink.rating}\n\n` +
                 `🎯 *Direct Tracked Link (Instant Amazon Redirect):*\n` +
                 `${frontendUrl}${newLink.shortUrl}\n\n` +
                 `🌐 *Interactive Showcase Page:*\n` +
-                `${frontendUrl}${newLink.showcaseUrl}\n\n` +
-                `🛒 *Curated Storefront:*\n` +
-                `${frontendUrl}/u/${user.store_slug || user.id}\n\n` +
-                `_All clicks & sales are automatically attributed to your partner ID (${user.id})._`;
+                `${frontendUrl}${newLink.showcaseUrl}\n\n`;
+
+            if (isLinked && partnerUser) {
+                reply += `🛒 *Your Curated Storefront:*\n` +
+                    `${frontendUrl}/u/${partnerUser.store_slug || partnerUser.id}\n\n` +
+                    `_All clicks & sales are attributed to your partner ID (${partnerUser.name})._`;
+            } else {
+                reply += `💡 *Tip:* To track your personal commission earnings, link your WhatsApp in your LinkCraft Dashboard: ${frontendUrl}/dashboard`;
+            }
+
             await sendWhatsAppMessage(cleanPhone, reply);
             return reply;
         }

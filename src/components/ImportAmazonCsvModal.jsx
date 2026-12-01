@@ -1,186 +1,128 @@
 'use client';
-import React, { useState } from 'react';
-import { X, Upload, FileText, CheckCircle2, AlertCircle, RefreshCw, ArrowRight } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { X, Upload, FileText, CheckCircle2, RefreshCw, Users } from 'lucide-react';
 import { authFetch } from '@/utils/auth';
+import { amazonPartnerShare, parseAmazonCsv } from '@/utils/amazonCsv';
 
-/**
- * Robust CSV Line Parser that handles quotes and commas inside values
- */
-function parseCSV(text) {
-    const lines = text.split(/\r?\n/).filter(line => line.trim().length > 0);
-    if (lines.length < 2) return { orders: [], detectedMonth: '' };
+const KEEP_UNASSIGNED = '__unassigned__';
+const EMPTY_USERS = [];
 
-    // Find header line (look for keywords like subtag, asin, tracking, commission, earnings)
-    let headerIdx = -1;
-    for (let i = 0; i < Math.min(lines.length, 10); i++) {
-        const lower = lines[i].toLowerCase();
-        if ((lower.includes('asin') || lower.includes('product') || lower.includes('item')) &&
-            (lower.includes('tag') || lower.includes('subtag') || lower.includes('earnings') || lower.includes('commission') || lower.includes('fee'))) {
-            headerIdx = i;
-            break;
-        }
-    }
-
-    if (headerIdx === -1) {
-        headerIdx = 0;
-    }
-
-    const parseRow = (str) => {
-        const result = [];
-        let cur = '';
-        let inQuotes = false;
-        for (let i = 0; i < str.length; i++) {
-            const char = str[i];
-            if (char === '"' || char === "'") {
-                inQuotes = !inQuotes;
-            } else if (char === ',' && !inQuotes) {
-                result.push(cur.trim().replace(/^["']|["']$/g, ''));
-                cur = '';
-            } else {
-                cur += char;
-            }
-        }
-        result.push(cur.trim().replace(/^["']|["']$/g, ''));
-        return result;
-    };
-
-    const headers = parseRow(lines[headerIdx]).map(h => h.toLowerCase().trim());
-
-    // Map column indexes
-    const findCol = (...keywords) => {
-        return headers.findIndex(h => keywords.some(k => h.includes(k)));
-    };
-
-    const subtagCol = findCol('subtag', 'ascsubtag', 'tracking id / subtag', 'tracking id', 'tag');
-    const asinCol = findCol('asin', 'item id', 'product id');
-    const titleCol = findCol('product title', 'item name', 'title', 'name', 'item');
-    const revenueCol = findCol('revenue', 'item price', 'price', 'shipped revenue', 'amount');
-    const commissionCol = findCol('commission', 'earnings', 'ad fees', 'advertising fee', 'fees', 'fee');
-    const countryCol = findCol('marketplace', 'country');
-    const dateCol = findCol('date', 'order date', 'shipped date');
-
-    const cleanNumber = (val) => {
-        if (!val) return 0;
-        const cleaned = String(val).replace(/[^0-9.-]/g, '');
-        const num = parseFloat(cleaned);
-        return isNaN(num) ? 0 : num;
-    };
-
-    const orders = [];
-    let detectedMonth = '';
-
-    for (let i = headerIdx + 1; i < lines.length; i++) {
-        const row = parseRow(lines[i]);
-        if (row.length === 0 || row.every(c => c === '')) continue;
-
-        // Skip total / summary rows
-        const firstVal = (row[0] || '').toLowerCase();
-        if (firstVal.includes('total') || firstVal.includes('summary')) continue;
-
-        const subtag = subtagCol !== -1 ? row[subtagCol] : '';
-        const asin = asinCol !== -1 ? row[asinCol] : '';
-        const title = titleCol !== -1 ? row[titleCol] : '';
-        const revenue = revenueCol !== -1 ? cleanNumber(row[revenueCol]) : 0;
-        const commission = commissionCol !== -1 ? cleanNumber(row[commissionCol]) : 0;
-        const country = countryCol !== -1 ? (row[countryCol] || 'US') : 'US';
-        const dateStr = dateCol !== -1 ? row[dateCol] : '';
-
-        if (!detectedMonth && dateStr) {
-            try {
-                const d = new Date(dateStr);
-                if (!isNaN(d.getTime())) {
-                    detectedMonth = d.toLocaleString('en-US', { month: 'short', year: 'numeric' });
-                }
-            } catch {
-                // ignore
-            }
-        }
-
-        // Only include if has subtag, asin, or commission
-        if (subtag || asin || commission > 0) {
-            orders.push({
-                asin: asin || 'B0-AMAZON',
-                productName: title || `Amazon Item (${asin || 'General'})`,
-                ascsubtag: subtag || '',
-                subtag: subtag || '',
-                revenue,
-                commission,
-                country,
-                date: dateStr,
-            });
-        }
-    }
-
-    return { orders, detectedMonth: detectedMonth || new Date().toLocaleString('en-US', { month: 'short', year: 'numeric' }) };
-}
-
-export default function ImportAmazonCsvModal({ isOpen, onClose, onRefresh, showToast }) {
+export default function ImportAmazonCsvModal({ isOpen, onClose, onRefresh, showToast, users: propUsers = EMPTY_USERS }) {
     const [rawText, setRawText] = useState('');
     const [fileName, setFileName] = useState('');
     const [parsedData, setParsedData] = useState(null);
     const [month, setMonth] = useState(new Date().toLocaleString('en-US', { month: 'short', year: 'numeric' }));
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [importResult, setImportResult] = useState(null);
+    const [importError, setImportError] = useState('');
     const [showPasteArea, setShowPasteArea] = useState(false);
+    const [fetchedPartners, setFetchedPartners] = useState([]);
+    const [fallbackUserId, setFallbackUserId] = useState('');
+    const partners = (propUsers.length ? propUsers : fetchedPartners).filter(p => p.role !== 'admin');
+
+    useEffect(() => {
+        if (!isOpen || propUsers.length) return;
+        authFetch('/api/admin/users')
+            .then(res => res.json())
+            .then(data => {
+                if (data.success && Array.isArray(data.users)) {
+                    setFetchedPartners(data.users);
+                }
+            })
+            .catch(() => {});
+    }, [isOpen, propUsers]);
 
     if (!isOpen) return null;
+
+    const autoMatchPartners = (orders) => {
+        return orders.map(ord => {
+            if (ord.reportType === 'tracking-summary') return ord;
+            const rawTag = (ord.ascsubtag || ord.subtag || '').trim();
+            const candidateId = rawTag.includes('__') ? rawTag.split('__')[0] : rawTag;
+            let matched = null;
+            if (candidateId) {
+                const lower = candidateId.toLowerCase();
+                matched = partners.find(
+                    p =>
+                        p.id.toLowerCase() === lower ||
+                        (p.storeSlug && p.storeSlug.toLowerCase() === lower) ||
+                        (p.email && p.email.toLowerCase() === lower) ||
+                        (p.name && p.name.toLowerCase() === lower)
+                );
+            }
+            return {
+                ...ord,
+                assignedUserId: matched ? matched.id : '',
+            };
+        });
+    };
+
+    const parseReport = (content) => {
+        const { orders, detectedMonth } = parseAmazonCsv(content);
+        if (detectedMonth) setMonth(detectedMonth);
+        setFallbackUserId('');
+        setParsedData(autoMatchPartners(orders));
+        setImportError(orders.length ? '' : 'Could not read any order rows. Check the CSV headers.');
+    };
 
     const handleFileUpload = (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
 
         setFileName(file.name);
+        setParsedData(null);
+        setImportError('');
         const reader = new FileReader();
         reader.onload = (event) => {
             const content = event.target.result;
             setRawText(content);
-            const { orders, detectedMonth } = parseCSV(content);
-            if (detectedMonth) setMonth(detectedMonth);
-            setParsedData(orders);
-            if (orders.length === 0) {
-                showToast('Warning: Could not parse any order rows. Check CSV headers.');
-            }
+            parseReport(content);
         };
+        reader.onerror = () => setImportError('Could not read this file. Select the CSV again.');
         reader.readAsText(file);
     };
 
-    const handleTextParse = () => {
-        if (!rawText.trim()) return;
-        const { orders, detectedMonth } = parseCSV(rawText);
-        if (detectedMonth) setMonth(detectedMonth);
-        setParsedData(orders);
-        if (orders.length === 0) {
-            showToast('Warning: Could not parse any order rows. Check CSV headers.');
-        }
+    const handleRowPartnerChange = (rowIdx, partnerId) => {
+        setParsedData(prev => prev.map((item, idx) => (idx === rowIdx ? { ...item, assignedUserId: partnerId } : item)));
     };
 
+    const isTrackingSummary = parsedData?.[0]?.reportType === 'tracking-summary';
+    const missingRecipientCount = isTrackingSummary && !fallbackUserId
+        ? parsedData.filter(row => !row.assignedUserId).length : 0;
+    const selectedRecipient = (row) => row.assignedUserId || fallbackUserId;
+    const saveDisabled = isSubmitting || Boolean(missingRecipientCount) || !month.trim();
+
     const handleProcessImport = async () => {
-        if (!parsedData || parsedData.length === 0) {
-            showToast('No orders to import. Please upload a valid CSV first.');
-            return;
-        }
+        if (!parsedData?.length || saveDisabled) return;
 
         setIsSubmitting(true);
+        setImportError('');
         try {
+            const orders = isTrackingSummary ? parsedData.map(row => {
+                const recipient = selectedRecipient(row);
+                return { ...row, assignedUserId: recipient === KEEP_UNASSIGNED ? '' : recipient };
+            }) : parsedData;
             const res = await authFetch('/api/admin/reports', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    orders: parsedData,
-                    month,
+                    orders,
+                    sourceCsv: rawText,
+                    month: month.trim(),
+                    fallbackUserId: isTrackingSummary ? undefined : fallbackUserId || undefined,
                 }),
             });
 
             const data = await res.json();
             if (data.success) {
                 setImportResult(data);
-                showToast(`Success! Attributed ${data.attributedCount} orders to partner accounts.`);
+                showToast(data.message || 'Amazon report processed.');
                 if (onRefresh) onRefresh();
             } else {
-                showToast(data.error || 'Import failed. Check server logs.');
+                setImportError(data.error || 'Could not save the report.');
             }
         } catch {
-            showToast('Network error while importing orders.');
+            setImportError('Connection lost while saving. Retry the same CSV and reporting period to check the result.');
         } finally {
             setIsSubmitting(false);
         }
@@ -191,16 +133,29 @@ export default function ImportAmazonCsvModal({ isOpen, onClose, onRefresh, showT
         setFileName('');
         setParsedData(null);
         setImportResult(null);
+        setImportError('');
         setShowPasteArea(false);
+        setFallbackUserId('');
     };
 
     const handleClose = () => {
+        if (isSubmitting) return;
         handleReset();
         onClose();
     };
 
-    const partnerAttributedCount = parsedData ? parsedData.filter(o => o.ascsubtag && (o.ascsubtag.includes('usr_') || o.ascsubtag.includes('lnk-'))).length : 0;
+    const partnersById = new Map(partners.map(p => [p.id, p]));
+    const partnerShare = (row) => {
+        const partner = partnersById.get(selectedRecipient(row));
+        return partner ? amazonPartnerShare(row.commission, partner.commissionRate) : 0;
+    };
+    const projectedPartnerShare = parsedData?.reduce((sum, row) => sum + partnerShare(row), 0) ?? 0;
     const totalCommissionSum = parsedData ? parsedData.reduce((acc, o) => acc + (o.commission || 0), 0) : 0;
+    const resultRows = importResult ? (importResult.orders || importResult.results || []) : [];
+    // Show earnings first while preserving the CSV order used to identify a retried import.
+    const previewRows = (isTrackingSummary ? parsedData : parsedData?.slice(0, 20) || [])
+        .map((order, sourceIndex) => ({ order, sourceIndex }));
+    if (isTrackingSummary) previewRows.sort((a, b) => Math.abs(b.order.commission) - Math.abs(a.order.commission));
 
     return (
         <div
@@ -221,7 +176,7 @@ export default function ImportAmazonCsvModal({ isOpen, onClose, onRefresh, showT
                 className="ilearner-card animate-fade-in"
                 style={{
                     width: '100%',
-                    maxWidth: '680px',
+                    maxWidth: '760px',
                     maxHeight: '90vh',
                     overflowY: 'auto',
                     backgroundColor: '#FFFFFF',
@@ -271,7 +226,7 @@ export default function ImportAmazonCsvModal({ isOpen, onClose, onRefresh, showT
                             Import Amazon Earnings CSV
                         </h3>
                         <p style={{ fontSize: '0.8125rem', color: '#64748B', margin: '0.2rem 0 0' }}>
-                            Upload reports from Amazon Associates Central to attribute commissions to partners
+                            Upload reports from Amazon Associates Central to update platform reports & credit partner commissions
                         </p>
                     </div>
                 </div>
@@ -285,9 +240,10 @@ export default function ImportAmazonCsvModal({ isOpen, onClose, onRefresh, showT
                             </span>
                             <input
                                 type="text"
+                                aria-label="Reporting period"
                                 value={month}
                                 onChange={(e) => setMonth(e.target.value)}
-                                placeholder="e.g. Oct 2026"
+                                placeholder="e.g. Dec 2026"
                                 style={{
                                     padding: '0.35rem 0.75rem',
                                     borderRadius: '6px',
@@ -306,7 +262,7 @@ export default function ImportAmazonCsvModal({ isOpen, onClose, onRefresh, showT
                             style={{
                                 border: '2px dashed #CBD5E1',
                                 borderRadius: '16px',
-                                padding: '2rem 1.5rem',
+                                padding: '1.75rem 1.5rem',
                                 textAlign: 'center',
                                 backgroundColor: '#F8FAFC',
                                 marginBottom: '1rem',
@@ -317,7 +273,7 @@ export default function ImportAmazonCsvModal({ isOpen, onClose, onRefresh, showT
                             <input
                                 id="amazon-csv-input"
                                 type="file"
-                                accept=".csv,.txt"
+                                accept=".csv,.tsv,.txt"
                                 onChange={handleFileUpload}
                                 style={{ display: 'none' }}
                             />
@@ -328,7 +284,7 @@ export default function ImportAmazonCsvModal({ isOpen, onClose, onRefresh, showT
                                 {fileName ? `Selected: ${fileName}` : 'Click to upload Amazon Associates CSV'}
                             </h4>
                             <p style={{ fontSize: '0.7813rem', color: '#64748B', margin: 0 }}>
-                                Supports standard Amazon "Consolidated Summary" and "Earnings Report" CSV files
+                                Supports Amazon Tracking ID Summary, Consolidated Summary, and Earnings Report CSV/TSV files
                             </p>
                         </div>
 
@@ -356,8 +312,13 @@ export default function ImportAmazonCsvModal({ isOpen, onClose, onRefresh, showT
                                 <textarea
                                     rows={5}
                                     value={rawText}
-                                    onChange={(e) => setRawText(e.target.value)}
-                                    placeholder="Paste raw CSV text here from Amazon..."
+                                    onChange={(e) => {
+                                        setRawText(e.target.value);
+                                        setFileName('');
+                                        setParsedData(null);
+                                        setImportError('');
+                                    }}
+                                    placeholder="Paste raw CSV or Tab-separated text here from Amazon..."
                                     style={{
                                         width: '100%',
                                         padding: '0.75rem',
@@ -370,7 +331,7 @@ export default function ImportAmazonCsvModal({ isOpen, onClose, onRefresh, showT
                                 />
                                 <button
                                     type="button"
-                                    onClick={handleTextParse}
+                                    onClick={() => parseReport(rawText)}
                                     style={{
                                         marginTop: '0.5rem',
                                         padding: '0.45rem 1rem',
@@ -388,57 +349,138 @@ export default function ImportAmazonCsvModal({ isOpen, onClose, onRefresh, showT
                             </div>
                         )}
 
+                        {importError && (
+                            <p role="alert" style={{ color: '#B91C1C', fontWeight: 600 }}>{importError}</p>
+                        )}
+
                         {/* Preview of Parsed Orders */}
                         {parsedData && parsedData.length > 0 && (
                             <div style={{ marginTop: '1.25rem' }}>
+                                {isTrackingSummary && (
+                                    <p style={{ fontSize: '0.8125rem', color: '#475569' }}>
+                                        This report groups earnings by Amazon tracking ID. Confirm the reporting period and choose who should receive each row.
+                                        {' '}Use “Keep unassigned” when the partner is unknown.
+                                    </p>
+                                )}
+                                {/* Bulk Partner Assignment Bar for Store-Level CSVs */}
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1rem', padding: '0.875rem 1rem', borderRadius: '12px', backgroundColor: '#F0FDF4', border: '1px solid #BBF7D0' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                        <Users size={16} color="#059669" />
+                                        <span style={{ fontSize: '0.8125rem', fontWeight: 700, color: '#14532D' }}>
+                                            {isTrackingSummary ? 'Default recipient for this report' : 'Default partner for unmatched rows'}
+                                        </span>
+                                    </div>
+                                    <select
+                                        aria-label="Default recipient"
+                                        value={fallbackUserId}
+                                        onChange={(e) => setFallbackUserId(e.target.value)}
+                                        style={{
+                                            padding: '0.4rem 0.75rem',
+                                            borderRadius: '8px',
+                                            border: '1px solid #86EFAC',
+                                            backgroundColor: '#FFFFFF',
+                                            color: '#0F172A',
+                                            fontSize: '0.8125rem',
+                                            fontWeight: 600,
+                                            minWidth: '240px',
+                                        }}
+                                    >
+                                        <option value="">{isTrackingSummary ? 'Choose for each row' : 'Platform reports only'}</option>
+                                        {isTrackingSummary && <option value={KEEP_UNASSIGNED}>Keep unassigned</option>}
+                                        {partners.map(p => (
+                                            <option key={p.id} value={p.id}>
+                                                {p.name} ({p.email}) — {Math.round((p.commissionRate ?? 0.7) * 100)}%
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+
                                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.75rem' }}>
                                     <span style={{ fontSize: '0.875rem', fontWeight: 800, color: '#0F172A' }}>
-                                        Detected Orders ({parsedData.length})
+                                        Report rows ({parsedData.length})
                                     </span>
                                     <div style={{ display: 'flex', gap: '0.5rem' }}>
-                                        <span style={{ fontSize: '0.75rem', fontWeight: 700, backgroundColor: '#ECFDF5', color: '#059669', padding: '0.2rem 0.5rem', borderRadius: '6px' }}>
-                                            {partnerAttributedCount} Attributable
-                                        </span>
+                                        {isTrackingSummary && <span style={{ fontSize: '0.75rem', fontWeight: 700, backgroundColor: '#ECFDF5', color: '#059669', padding: '0.2rem 0.5rem', borderRadius: '6px' }}>
+                                            Partner share ${projectedPartnerShare.toFixed(2)}
+                                        </span>}
                                         <span style={{ fontSize: '0.75rem', fontWeight: 700, backgroundColor: '#F1F5F9', color: '#475569', padding: '0.2rem 0.5rem', borderRadius: '6px' }}>
-                                            Total Fee: ${totalCommissionSum.toFixed(2)}
+                                            Amazon earnings ${totalCommissionSum.toFixed(2)}
                                         </span>
                                     </div>
                                 </div>
 
-                                <div style={{ maxHeight: '180px', overflowY: 'auto', border: '1px solid #E2E8F0', borderRadius: '10px' }}>
+                                <div style={{ maxHeight: '210px', overflowY: 'auto', border: '1px solid #E2E8F0', borderRadius: '10px' }}>
                                     <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.75rem', textAlign: 'left' }}>
                                         <thead>
                                             <tr style={{ backgroundColor: '#F8FAFC', borderBottom: '1px solid #E2E8F0', color: '#64748B' }}>
-                                                <th style={{ padding: '0.5rem 0.75rem' }}>ASIN</th>
-                                                <th style={{ padding: '0.5rem 0.75rem' }}>Product Title</th>
-                                                <th style={{ padding: '0.5rem 0.75rem' }}>Subtag (Partner)</th>
-                                                <th style={{ padding: '0.5rem 0.75rem', textAlign: 'right' }}>Commission</th>
+                                                {!isTrackingSummary && <th style={{ padding: '0.5rem 0.65rem' }}>Item / Store</th>}
+                                                <th style={{ padding: '0.5rem 0.65rem' }}>{isTrackingSummary ? 'Tracking ID' : 'Tag / Subtag'}</th>
+                                                <th style={{ padding: '0.5rem 0.65rem' }}>Credit To Partner</th>
+                                                <th style={{ padding: '0.5rem 0.65rem', textAlign: 'right' }}>Ordered</th>
+                                                <th style={{ padding: '0.5rem 0.65rem', textAlign: 'right' }}>Amazon earnings</th>
+                                                {isTrackingSummary && <th style={{ padding: '0.5rem 0.65rem', textAlign: 'right' }}>Partner share</th>}
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            {parsedData.slice(0, 15).map((ord, idx) => (
-                                                <tr key={idx} style={{ borderBottom: '1px solid #F1F5F9' }}>
-                                                    <td style={{ padding: '0.5rem 0.75rem', fontWeight: 700, fontFamily: 'monospace' }}>
-                                                        {ord.asin}
+                                            {previewRows.map(({ order: ord, sourceIndex }) => (
+                                                <tr key={sourceIndex} style={{ borderBottom: '1px solid #F1F5F9' }}>
+                                                    {!isTrackingSummary && <td style={{ padding: '0.5rem 0.65rem', maxWidth: '170px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                                        <div style={{ fontWeight: 700, color: '#0F172A' }}>{ord.productName}</div>
+                                                        <div style={{ fontSize: '0.6875rem', color: '#64748B', fontFamily: 'monospace' }}>{ord.asin}</div>
+                                                    </td>}
+                                                    <td style={{ padding: '0.5rem 0.65rem', fontFamily: 'monospace', color: ord.ascsubtag?.includes('usr_') ? '#059669' : '#64748B', fontWeight: ord.ascsubtag?.includes('usr_') ? 700 : 500 }}>
+                                                        {ord.trackingId || ord.ascsubtag || '—'}
                                                     </td>
-                                                    <td style={{ padding: '0.5rem 0.75rem', maxWidth: '180px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                                        {ord.productName}
+                                                    <td style={{ padding: '0.5rem 0.65rem' }}>
+                                                        <select
+                                                            aria-label={`Recipient for ${ord.trackingId || ord.productName}`}
+                                                            value={ord.assignedUserId || ''}
+                                                            onChange={(e) => handleRowPartnerChange(sourceIndex, e.target.value)}
+                                                            style={{
+                                                                padding: '0.25rem 0.4rem',
+                                                                borderRadius: '6px',
+                                                                border: '1px solid #CBD5E1',
+                                                                fontSize: '0.725rem',
+                                                                backgroundColor: '#FFFFFF',
+                                                                maxWidth: '150px',
+                                                            }}
+                                                        >
+                                                            <option value="">
+                                                                {fallbackUserId === KEEP_UNASSIGNED ? 'Default (unassigned)'
+                                                                    : fallbackUserId ? `Default (${partnersById.get(fallbackUserId)?.name || 'Partner'})`
+                                                                    : isTrackingSummary ? 'Choose recipient' : 'Automatic matching'}
+                                                            </option>
+                                                            {isTrackingSummary && <option value={KEEP_UNASSIGNED}>Keep unassigned</option>}
+                                                            {partners.map(p => (
+                                                                <option key={p.id} value={p.id}>{p.name}</option>
+                                                            ))}
+                                                        </select>
                                                     </td>
-                                                    <td style={{ padding: '0.5rem 0.75rem', fontFamily: 'monospace', color: ord.ascsubtag?.includes('usr_') ? '#059669' : '#64748B', fontWeight: ord.ascsubtag?.includes('usr_') ? 700 : 500 }}>
-                                                        {ord.ascsubtag || '—'}
+                                                    <td style={{ padding: '0.5rem 0.65rem', textAlign: 'right', color: '#475569', fontWeight: 600 }}>
+                                                        {ord.orderedCount}
                                                     </td>
-                                                    <td style={{ padding: '0.5rem 0.75rem', textAlign: 'right', fontWeight: 700, color: '#0F172A' }}>
+                                                    <td style={{ padding: '0.5rem 0.65rem', textAlign: 'right', fontWeight: 700, color: '#0F172A' }}>
                                                         ${ord.commission.toFixed(2)}
                                                     </td>
+                                                    {isTrackingSummary && (
+                                                        <td style={{ padding: '0.5rem 0.65rem', textAlign: 'right' }}>
+                                                            {selectedRecipient(ord) ? `$${partnerShare(ord).toFixed(2)}` : '—'}
+                                                        </td>
+                                                    )}
                                                 </tr>
                                             ))}
                                         </tbody>
                                     </table>
                                 </div>
-                                {parsedData.length > 15 && (
+                                {!isTrackingSummary && parsedData.length > 20 && (
                                     <span style={{ fontSize: '0.725rem', color: '#64748B', display: 'block', marginTop: '0.375rem' }}>
-                                        + {parsedData.length - 15} more rows detected
+                                        + {parsedData.length - 20} more rows detected
                                     </span>
+                                )}
+                                {missingRecipientCount > 0 && (
+                                    <p role="status" style={{ fontSize: '0.8125rem', color: '#92400E' }}>
+                                        {missingRecipientCount} {missingRecipientCount === 1 ? 'row needs' : 'rows need'} a recipient choice.
+                                    </p>
                                 )}
 
                                 {/* Action Buttons */}
@@ -463,7 +505,7 @@ export default function ImportAmazonCsvModal({ isOpen, onClose, onRefresh, showT
                                     <button
                                         type="button"
                                         onClick={handleProcessImport}
-                                        disabled={isSubmitting}
+                                        disabled={saveDisabled}
                                         style={{
                                             flex: 2,
                                             padding: '0.75rem',
@@ -473,8 +515,8 @@ export default function ImportAmazonCsvModal({ isOpen, onClose, onRefresh, showT
                                             border: 'none',
                                             fontWeight: 700,
                                             fontSize: '0.875rem',
-                                            cursor: isSubmitting ? 'not-allowed' : 'pointer',
-                                            opacity: isSubmitting ? 0.75 : 1,
+                                            cursor: saveDisabled ? 'not-allowed' : 'pointer',
+                                            opacity: saveDisabled ? 0.65 : 1,
                                             display: 'flex',
                                             alignItems: 'center',
                                             justifyContent: 'center',
@@ -484,12 +526,12 @@ export default function ImportAmazonCsvModal({ isOpen, onClose, onRefresh, showT
                                         {isSubmitting ? (
                                             <>
                                                 <RefreshCw size={16} className="animate-spin" />
-                                                <span>Attributing Commissions...</span>
+                                                <span>Processing Import...</span>
                                             </>
                                         ) : (
                                             <>
                                                 <CheckCircle2 size={16} />
-                                                <span>Confirm & Credit Partner Balances</span>
+                                                <span>Confirm & Save Commissions</span>
                                             </>
                                         )}
                                     </button>
@@ -504,52 +546,72 @@ export default function ImportAmazonCsvModal({ isOpen, onClose, onRefresh, showT
                             <CheckCircle2 size={32} color="#059669" />
                         </div>
                         <h4 style={{ fontSize: '1.25rem', fontWeight: 800, color: '#0F172A', margin: '0 0 0.5rem' }}>
-                            Orders Successfully Processed!
+                            Report processed
                         </h4>
-                        <p style={{ fontSize: '0.875rem', color: '#64748B', maxWidth: '440px', margin: '0 auto 1.5rem' }}>
+                        <p style={{ fontSize: '0.875rem', color: '#64748B', maxWidth: '480px', margin: '0 auto 1.5rem' }}>
                             {importResult.message}
                         </p>
+                        {importResult.duplicateCount > 0 && (
+                            <p style={{ fontSize: '0.8125rem', color: '#475569' }}>
+                                {importResult.duplicateCount} {importResult.duplicateCount === 1 ? 'row was' : 'rows were'} already recorded for this period. Additional credit for those rows was $0.00.
+                            </p>
+                        )}
 
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', marginBottom: '1.5rem' }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.875rem', marginBottom: '1.5rem' }}>
                             <div style={{ padding: '1rem', borderRadius: '12px', backgroundColor: '#F0FDF4', border: '1px solid #BBF7D0' }}>
-                                <span style={{ fontSize: '0.75rem', color: '#166534', fontWeight: 700, textTransform: 'uppercase' }}>
-                                    Attributed to Partners
+                                <span style={{ fontSize: '0.72rem', color: '#166534', fontWeight: 700, textTransform: 'uppercase' }}>
+                                    Partner-Attributed
                                 </span>
-                                <div style={{ fontSize: '1.75rem', fontWeight: 900, color: '#15803D' }}>
+                                <div style={{ fontSize: '1.625rem', fontWeight: 900, color: '#15803D' }}>
                                     {importResult.attributedCount}
                                 </div>
                             </div>
                             <div style={{ padding: '1rem', borderRadius: '12px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0' }}>
-                                <span style={{ fontSize: '0.75rem', color: '#64748B', fontWeight: 700, textTransform: 'uppercase' }}>
-                                    Unattributed (No Match)
+                                <span style={{ fontSize: '0.72rem', color: '#64748B', fontWeight: 700, textTransform: 'uppercase' }}>
+                                    Platform Reports
                                 </span>
-                                <div style={{ fontSize: '1.75rem', fontWeight: 900, color: '#475569' }}>
+                                <div style={{ fontSize: '1.625rem', fontWeight: 900, color: '#475569' }}>
                                     {importResult.unattributedCount}
+                                </div>
+                            </div>
+                            <div style={{ padding: '1rem', borderRadius: '12px', backgroundColor: '#ECFEFF', border: '1px solid #A5F3FC' }}>
+                                <span style={{ fontSize: '0.72rem', color: '#0891B2', fontWeight: 700, textTransform: 'uppercase' }}>
+                                    New partner credit
+                                </span>
+                                <div style={{ fontSize: '1.625rem', fontWeight: 900, color: '#0891B2' }}>
+                                    ${Number(importResult.totalCommissionImported || 0).toFixed(2)}
                                 </div>
                             </div>
                         </div>
 
                         {/* Attribution Breakdown List */}
-                        {importResult.results && importResult.results.filter(r => r.status === 'attributed').length > 0 && (
+                        {resultRows.length > 0 && (
                             <div style={{ textAlign: 'left', marginBottom: '1.5rem', maxHeight: '180px', overflowY: 'auto', border: '1px solid #E2E8F0', borderRadius: '10px' }}>
                                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.75rem' }}>
                                     <thead>
                                         <tr style={{ backgroundColor: '#F8FAFC', borderBottom: '1px solid #E2E8F0', color: '#64748B' }}>
-                                            <th style={{ padding: '0.5rem 0.75rem' }}>Partner</th>
+                                            <th style={{ padding: '0.5rem 0.75rem' }}>Recipient / Source</th>
                                             <th style={{ padding: '0.5rem 0.75rem' }}>Rate</th>
                                             <th style={{ padding: '0.5rem 0.75rem' }}>Amazon Fee</th>
-                                            <th style={{ padding: '0.5rem 0.75rem' }}>Partner Earned</th>
-                                            <th style={{ padding: '0.5rem 0.75rem', textAlign: 'right' }}>New Balance Owed</th>
+                                            <th style={{ padding: '0.5rem 0.75rem' }}>New partner credit</th>
+                                            <th style={{ padding: '0.5rem 0.75rem', textAlign: 'right' }}>New Owed Balance</th>
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        {importResult.results.filter(r => r.status === 'attributed').map((item, idx) => (
+                                        {resultRows.map((item, idx) => (
                                             <tr key={idx} style={{ borderBottom: '1px solid #F1F5F9' }}>
-                                                <td style={{ padding: '0.5rem 0.75rem', fontWeight: 700 }}>{item.partnerName}</td>
-                                                <td style={{ padding: '0.5rem 0.75rem' }}>{item.commissionRate}</td>
-                                                <td style={{ padding: '0.5rem 0.75rem' }}>${item.rawCommission.toFixed(2)}</td>
-                                                <td style={{ padding: '0.5rem 0.75rem', fontWeight: 700, color: '#059669' }}>${item.partnerEarned.toFixed(2)}</td>
-                                                <td style={{ padding: '0.5rem 0.75rem', textAlign: 'right', fontWeight: 700 }}>${item.newCurrentlyOwed.toFixed(2)}</td>
+                                                <td style={{ padding: '0.5rem 0.75rem', fontWeight: 700 }}>
+                                                    {item.partnerName || 'Platform Report'}
+                                                    {item.alreadyRecorded && <div style={{ fontWeight: 400 }}>Already recorded</div>}
+                                                </td>
+                                                <td style={{ padding: '0.5rem 0.75rem' }}>{item.status === 'attributed' ? item.commissionRate : '—'}</td>
+                                                <td style={{ padding: '0.5rem 0.75rem' }}>${Number(item.rawCommission || 0).toFixed(2)}</td>
+                                                <td style={{ padding: '0.5rem 0.75rem', fontWeight: 700, color: '#059669' }}>
+                                                    ${Number(item.alreadyRecorded ? 0 : item.partnerEarned || 0).toFixed(2)}
+                                                </td>
+                                                <td style={{ padding: '0.5rem 0.75rem', textAlign: 'right', fontWeight: 700 }}>
+                                                    {item.status === 'attributed' ? `$${Number(item.newCurrentlyOwed || 0).toFixed(2)}` : '—'}
+                                                </td>
                                             </tr>
                                         ))}
                                     </tbody>

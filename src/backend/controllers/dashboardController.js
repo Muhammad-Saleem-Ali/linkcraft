@@ -67,11 +67,11 @@ export async function getOverviewStats(req, res) {
        ORDER BY created_at DESC
        LIMIT 5`, [userId]);
         // 5. Monthly breakdown from real earnings reports
-        const monthlyReports = await query(`SELECT month, status, COALESCE(SUM(revenue_amount), 0) as amount
+        const monthlyReports = await query(`SELECT month, status, COALESCE(SUM(commission_amount), 0) as amount
        FROM earnings_reports
        WHERE user_id = $1
        GROUP BY month, status
-       ORDER BY month DESC LIMIT 5`, [userId]);
+       ORDER BY MAX(created_at) DESC LIMIT 5`, [userId]);
         const monthlyPending = monthlyReports.rows.map(r => ({
             month: r.month,
             status: r.status === 'paid' ? 'Paid' : 'Pending',
@@ -120,6 +120,31 @@ export async function getChartData(req, res) {
                 },
             });
         }
+        if (range === 'Revenue') {
+            const reports = await query(`SELECT month,
+                    SUM(revenue_amount) AS revenue, SUM(commission_amount) AS commission
+                FROM earnings_reports
+                WHERE user_id = $1
+                GROUP BY month
+                ORDER BY MAX(created_at) DESC, month DESC
+                LIMIT 6`, [userId]);
+            const periods = reports.rows.reverse();
+            const sales = periods.map(row => Number(row.revenue));
+            const commissions = periods.map(row => Number(row.commission));
+            const minY = Math.min(0, ...sales, ...commissions);
+            const maxY = Math.max(minY === 0 ? 1 : 0, ...sales, ...commissions);
+            return res.json({
+                success: true,
+                data: {
+                    labels: periods.map(row => row.month),
+                    minY,
+                    maxY,
+                    yTicks: [1, 0.75, 0.5, 0.25, 0].map(part => Number((minY + (maxY - minY) * part).toFixed(2))),
+                    series1: { name: 'Reported Sales (Rs.)', color: '#10B981', values: sales },
+                    series2: { name: 'Your Commission (Rs.)', color: '#06B6D4', values: commissions },
+                },
+            });
+        }
         // Query actual links count & clicks for this user
         const linksRes = await query(`SELECT name, views, clicks FROM affiliate_links WHERE user_id = $1 AND status != 'revoked' ORDER BY clicks DESC LIMIT 6`, [userId]);
         const totalViews = linksRes.rows.reduce((sum, r) => sum + (r.views || 0), 0);
@@ -147,13 +172,6 @@ export async function getChartData(req, res) {
                 series1: { name: 'Monthly Views', color: '#0EA5E9', values: totalViews > 0 ? [0, 0, 0, 0, Math.round(totalViews * 0.4), Math.round(totalViews * 0.6)] : [0, 0, 0, 0, 0, 0] },
                 series2: { name: 'Monthly Clicks', color: '#10B981', values: totalClicks > 0 ? [0, 0, 0, 0, Math.round(totalClicks * 0.4), Math.round(totalClicks * 0.6)] : [0, 0, 0, 0, 0, 0] },
             },
-            'Revenue': {
-                labels: ['Week 1', 'Week 2', 'Week 3', 'Week 4'],
-                maxY: 1000,
-                yTicks: [1000, 750, 500, 250, 0],
-                series1: { name: 'Gross Revenue (Rs.)', color: '#10B981', values: [0, 0, 0, 0] },
-                series2: { name: 'Your Commission (Rs.)', color: '#06B6D4', values: [0, 0, 0, 0] },
-            },
             'Top Products': {
                 labels: linksRes.rows.length > 0 ? linksRes.rows.map(r => r.name.slice(0, 18)) : ['No Products Yet'],
                 maxY: totalClicks > 0 ? Math.max(10, totalClicks) : 10,
@@ -173,27 +191,52 @@ export async function getEarnings(req, res) {
     try {
         const userId = req.user?.id;
         if (!userId) {
-            return res.json({ success: true, reports: [] });
+            return res.json({ success: true, reports: [], availableMonths: [] });
         }
         const { month, country = 'All countries' } = req.query;
         let sql = `SELECT * FROM earnings_reports WHERE user_id = $1`;
         const params = [userId];
-        if (month) {
-            params.push(month);
-            sql += ` AND month = $${params.length}`;
+        if (month && month !== 'All months' && month !== 'all') {
+            // Support matching both full month ("December 2026") and short month ("Dec 2026")
+            const parts = String(month).trim().split(/\s+/);
+            const shortMonthPrefix = parts[0] ? parts[0].slice(0, 3) : '';
+            const yearPart = parts[1] || '';
+            if (shortMonthPrefix && yearPart) {
+                params.push(`${shortMonthPrefix}%${yearPart}`);
+                sql += ` AND month ILIKE $${params.length}`;
+            } else {
+                params.push(month);
+                sql += ` AND LOWER(month) = LOWER($${params.length})`;
+            }
         }
         if (country && country !== 'All countries') {
-            params.push(`%${country}%`);
-            sql += ` AND country ILIKE $${params.length}`;
+            const cLower = String(country).toLowerCase();
+            if (cLower.includes('united states') || cLower === 'us') {
+                params.push('%US%');
+                sql += ` AND (country ILIKE $${params.length} OR country ILIKE '%United States%')`;
+            } else if (cLower.includes('united kingdom') || cLower === 'uk' || cLower === 'gb') {
+                sql += ` AND (country ILIKE '%UK%' OR country ILIKE '%GB%' OR country ILIKE '%United Kingdom%')`;
+            } else {
+                params.push(`%${country}%`);
+                sql += ` AND country ILIKE $${params.length}`;
+            }
         }
         sql += ` ORDER BY created_at DESC`;
         const result = await query(sql, params);
+
+        const monthsRes = await query(
+            `SELECT month FROM earnings_reports WHERE user_id = $1 GROUP BY month ORDER BY MAX(created_at) DESC`,
+            [userId]
+        );
+
         return res.json({
             success: true,
-            month: month || 'Current',
+            month: month || 'All months',
             country,
+            availableMonths: monthsRes.rows.map(r => r.month),
             reports: result.rows.map(r => ({
                 id: r.id,
+                month: r.month,
                 productName: r.product_name,
                 orderedCount: r.ordered_count,
                 shippedCount: r.shipped_count,

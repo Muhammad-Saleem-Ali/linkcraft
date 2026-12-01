@@ -3,10 +3,17 @@ import React, { useState } from 'react';
 import { Download, Calendar, Globe, TrendingUp, Upload } from 'lucide-react';
 import ImportAmazonCsvModal from './ImportAmazonCsvModal';
 
-export default function AdminReportsTab({ reports, showToast, onRefresh }) {
+export default function AdminReportsTab({ reports, reportsFailed, users = [], showToast, onRefresh }) {
     const [isImportModalOpen, setIsImportModalOpen] = useState(false);
 
+    const refreshError = reportsFailed && (
+        <div role="alert" className="ilearner-card" style={{ padding: '1rem' }}>
+            <p>The latest revenue reports could not be loaded.</p>
+            <button type="button" className="btn-secondary" onClick={onRefresh}>Retry</button>
+        </div>
+    );
     if (!reports) {
+        if (reportsFailed) return refreshError;
         return (<div style={{ textAlign: 'center', padding: '4rem 1rem' }}>
         <div style={{ width: '40px', height: '40px', border: '3px solid #6366F1', borderTopColor: 'transparent', borderRadius: '50%', animation: 'spin 1s linear infinite', margin: '0 auto 1rem' }}/>
         <p style={{ color: '#64748B', fontWeight: 600 }}>Loading revenue reports...</p>
@@ -17,7 +24,8 @@ export default function AdminReportsTab({ reports, showToast, onRefresh }) {
     const topAffiliatesList = reports.topAffiliates || [];
 
     const totalPlatformRevenue = monthlyList.reduce((acc, m) => acc + (m.totalRevenue || 0), 0);
-    const totalCommissionPaid = monthlyList.reduce((acc, m) => acc + (m.totalCommission || 0), 0);
+    const totalPartnerCommission = monthlyList.reduce((acc, m) => acc + m.totalCommission, 0);
+    const totalUnassignedEarnings = monthlyList.reduce((acc, m) => acc + m.unassignedEarnings, 0);
     const totalItemsSold = monthlyList.reduce((acc, m) => acc + (m.totalShipped || 0), 0);
 
     const handleExportCSV = () => {
@@ -26,8 +34,8 @@ export default function AdminReportsTab({ reports, showToast, onRefresh }) {
             return;
         }
         const csvContent = 'data:text/csv;charset=utf-8,' +
-            'Month,Ordered,Shipped,Returned,Gross Revenue,Affiliate Commission\n' +
-            monthlyList.map(m => `${m.month},${m.totalOrdered},${m.totalShipped},${m.totalReturned},${m.totalRevenue},${m.totalCommission}`).join('\n');
+            'Month,Ordered,Shipped,Returned,Reported Sales,Affiliate Commission,Unassigned Amazon Earnings\n' +
+            monthlyList.map(m => `${m.month},${m.totalOrdered},${m.totalShipped},${m.totalReturned},${m.totalRevenue},${m.totalCommission},${m.unassignedEarnings}`).join('\n');
         const encodedUri = encodeURI(csvContent);
         const link = document.createElement('a');
         link.setAttribute('href', encodedUri);
@@ -39,6 +47,7 @@ export default function AdminReportsTab({ reports, showToast, onRefresh }) {
     };
     return (<div className="animate-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: '1.75rem', paddingBottom: '3rem' }}>
       
+      {refreshError}
       {/* Header Bar */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
         <div>
@@ -80,16 +89,15 @@ export default function AdminReportsTab({ reports, showToast, onRefresh }) {
         </div>
       </div>
 
-      {/* 3 Summary Banners */}
+      {/* Report totals */}
       <div className="responsive-grid-3" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '1.25rem' }}>
         <div className="ilearner-card" style={{ padding: '1.5rem' }}>
           <span style={{ fontSize: '0.75rem', fontWeight: 800, color: '#06B6D4', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-            Gross Amazon Item Sales
+            Reported Amazon Sales
           </span>
           <div style={{ fontSize: '2rem', fontWeight: 900, color: '#0F172A', margin: '0.375rem 0' }}>
             Rs. {totalPlatformRevenue.toLocaleString()}
           </div>
-          <span style={{ fontSize: '0.7813rem', color: '#64748B' }}>Total value of items ordered through affiliate links</span>
         </div>
 
         <div className="ilearner-card" style={{ padding: '1.5rem' }}>
@@ -97,9 +105,19 @@ export default function AdminReportsTab({ reports, showToast, onRefresh }) {
             Affiliate Commissions
           </span>
           <div style={{ fontSize: '2rem', fontWeight: 900, color: '#059669', margin: '0.375rem 0' }}>
-            Rs. {totalCommissionPaid.toLocaleString()}
+            Rs. {totalPartnerCommission.toLocaleString()}
           </div>
-          <span style={{ fontSize: '0.7813rem', color: '#64748B' }}>Net commission earnings distributed to partners</span>
+          <span style={{ fontSize: '0.7813rem', color: '#64748B' }}>Commission credited to partner accounts</span>
+        </div>
+
+        <div className="ilearner-card" style={{ padding: '1.5rem' }}>
+          <span style={{ fontSize: '0.75rem', fontWeight: 800, color: '#B45309', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+            Unassigned Amazon Earnings
+          </span>
+          <div style={{ fontSize: '2rem', fontWeight: 900, color: '#0F172A', margin: '0.375rem 0' }}>
+            Rs. {totalUnassignedEarnings.toLocaleString()}
+          </div>
+          <span style={{ fontSize: '0.7813rem', color: '#64748B' }}>Amazon earnings on rows without a partner</span>
         </div>
 
         <div className="ilearner-card" style={{ padding: '1.5rem' }}>
@@ -135,9 +153,9 @@ export default function AdminReportsTab({ reports, showToast, onRefresh }) {
                 <th style={{ padding: '0.875rem 0.75rem', fontWeight: 700, textAlign: 'center' }}>Ordered</th>
                 <th style={{ padding: '0.875rem 0.75rem', fontWeight: 700, textAlign: 'center' }}>Shipped</th>
                 <th style={{ padding: '0.875rem 0.75rem', fontWeight: 700, textAlign: 'center' }}>Returns</th>
-                <th style={{ padding: '0.875rem 0.75rem', fontWeight: 700, textAlign: 'right' }}>Gross Revenue</th>
+                <th style={{ padding: '0.875rem 0.75rem', fontWeight: 700, textAlign: 'right' }}>Reported Sales</th>
                 <th style={{ padding: '0.875rem 0.75rem', fontWeight: 700, textAlign: 'right' }}>Affiliate Cut</th>
-                <th style={{ padding: '0.875rem 0.75rem', fontWeight: 700, textAlign: 'center' }}>Status</th>
+                <th style={{ padding: '0.875rem 0.75rem', fontWeight: 700, textAlign: 'right' }}>Unassigned Earnings</th>
               </tr>
             </thead>
             <tbody>
@@ -172,17 +190,8 @@ export default function AdminReportsTab({ reports, showToast, onRefresh }) {
                   <td style={{ padding: '1rem 0.75rem', textAlign: 'right', fontWeight: 800, color: '#06B6D4' }}>
                     Rs. {row.totalCommission.toLocaleString()}
                   </td>
-                  <td style={{ padding: '1rem 0.75rem', textAlign: 'center' }}>
-                    <span style={{
-                padding: '0.2rem 0.625rem',
-                borderRadius: '99px',
-                backgroundColor: row.status === 'Pending' ? '#FEF3C7' : '#ECFDF5',
-                color: row.status === 'Pending' ? '#B45309' : '#047857',
-                fontSize: '0.75rem',
-                fontWeight: 700,
-            }}>
-                      {row.status || 'Settled'}
-                    </span>
+                  <td style={{ padding: '1rem 0.75rem', textAlign: 'right', fontWeight: 700 }}>
+                    Rs. {row.unassignedEarnings.toLocaleString()}
                   </td>
                 </tr>))
               )}
@@ -230,11 +239,11 @@ export default function AdminReportsTab({ reports, showToast, onRefresh }) {
             }}>
                 <div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 800, color: '#0F172A' }}>
-                    <span>{item.country === 'US' ? '🇺🇸' : item.country === 'UK' ? '🇬🇧' : '🌐'}</span>
-                    <span>{item.country === 'US' ? 'United States (.com)' : item.country === 'UK' ? 'United Kingdom (.co.uk)' : item.country}</span>
+                    <span>{({ US: '🇺🇸', UK: '🇬🇧', GB: '🇬🇧', CA: '🇨🇦', DE: '🇩🇪', FR: '🇫🇷', IT: '🇮🇹', ES: '🇪🇸' })[item.country] || '🌐'}</span>
+                    <span>{({ US: 'United States (.com)', UK: 'United Kingdom (.co.uk)', GB: 'United Kingdom (.co.uk)', CA: 'Canada (.ca)', DE: 'Germany (.de)', FR: 'France (.fr)', IT: 'Italy (.it)', ES: 'Spain (.es)' })[item.country] || item.country}</span>
                   </div>
                   <span style={{ fontSize: '0.75rem', color: '#64748B' }}>
-                    {item.ordersCount} purchase transactions tracked
+                    {item.ordersCount} items ordered
                   </span>
                 </div>
 
@@ -243,8 +252,13 @@ export default function AdminReportsTab({ reports, showToast, onRefresh }) {
                     Rs. {item.revenue.toLocaleString()}
                   </span>
                   <span style={{ fontSize: '0.75rem', color: '#06B6D4', fontWeight: 700 }}>
-                    Rs. {item.commission.toLocaleString()} comm.
+                    Rs. {item.commission.toLocaleString()} partner commission
                   </span>
+                  {item.unassignedEarnings !== 0 && (
+                    <div style={{ fontSize: '0.75rem', color: '#B45309' }}>
+                      Rs. {item.unassignedEarnings.toLocaleString()} unassigned
+                    </div>
+                  )}
                 </div>
               </div>))
             )}
@@ -288,7 +302,7 @@ export default function AdminReportsTab({ reports, showToast, onRefresh }) {
                 <div>
                   <div style={{ fontWeight: 800, color: '#0F172A' }}>{aff.name}</div>
                   <span style={{ fontSize: '0.75rem', color: '#64748B' }}>
-                    {aff.itemsSold} items sold through links
+                    {aff.itemsSold} items shipped
                   </span>
                 </div>
 
@@ -312,6 +326,7 @@ export default function AdminReportsTab({ reports, showToast, onRefresh }) {
         onClose={() => setIsImportModalOpen(false)}
         onRefresh={onRefresh}
         showToast={showToast}
+        users={users}
       />
     </div>);
 }

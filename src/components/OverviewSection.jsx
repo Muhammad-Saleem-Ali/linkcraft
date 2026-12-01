@@ -3,6 +3,7 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { ChevronRight, HelpCircle, MessageCircle, Copy, Check, ExternalLink, X, TrendingUp, BarChart3, Sparkles, Eye, Trash2 } from 'lucide-react';
 import { authFetch } from '@/utils/auth';
+import { useEarningsRefresh } from '@/hooks/useEarningsRefresh';
 import ShowcaseCreatedModal from '@/components/ShowcaseCreatedModal';
 export default function OverviewSection({ showToast }) {
     const [productUrl, setProductUrl] = useState('');
@@ -22,11 +23,11 @@ export default function OverviewSection({ showToast }) {
     const [chartData, setChartData] = useState(null);
     const [latestCreatedLink, setLatestCreatedLink] = useState(null);
     const [createdLinkModal, setCreatedLinkModal] = useState(null);
-    const loadData = React.useCallback(async () => {
+    const loadData = React.useCallback(async (signal) => {
         try {
             const [statsRes, linksRes] = await Promise.all([
-                authFetch('/api/dashboard/stats'),
-                authFetch('/api/links'),
+                authFetch('/api/dashboard/stats', { signal }),
+                authFetch('/api/links', { signal }),
             ]);
             const statsData = await statsRes.json();
             const linksData = await linksRes.json();
@@ -38,27 +39,23 @@ export default function OverviewSection({ showToast }) {
             }
         }
         catch (err) {
-            console.error('Failed to load overview data:', err);
+            if (!signal.aborted) console.error('Failed to load overview data:', err);
         }
     }, []);
-    const loadChartData = React.useCallback(async (rangeTab) => {
+    const loadChartData = React.useCallback(async (signal) => {
         try {
-            const res = await authFetch(`/api/dashboard/chart?range=${encodeURIComponent(rangeTab)}`);
+            const res = await authFetch(`/api/dashboard/chart?range=${encodeURIComponent(activeChartTab)}`, { signal });
             const data = await res.json();
             if (data.success && data.data) {
                 setChartData(data.data);
             }
         }
         catch (err) {
-            console.error('Failed to load chart data:', err);
+            if (!signal.aborted) console.error('Failed to load chart data:', err);
         }
-    }, []);
-    React.useEffect(() => {
-        loadData();
-    }, [loadData]);
-    React.useEffect(() => {
-        loadChartData(activeChartTab);
-    }, [activeChartTab, loadChartData]);
+    }, [activeChartTab]);
+    const refreshOverview = useEarningsRefresh(loadData);
+    useEarningsRefresh(loadChartData);
     // Fallback structure when chart data is empty or initial
     const defaultChartData = {
         labels: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
@@ -68,8 +65,8 @@ export default function OverviewSection({ showToast }) {
         series2: { name: 'Clicks', color: '#06B6D4', values: [0, 0, 0, 0, 0, 0, 0] },
     };
     const currentData = chartData || defaultChartData;
-    const hasTraffic = currentData.series1?.values?.some((v) => v > 0) ||
-        (currentData.series2?.values && currentData.series2.values.some((v) => v > 0));
+    const hasChartData = currentData.series1?.values?.some((v) => v !== 0) ||
+        currentData.series2?.values.some((v) => v !== 0);
     // Calculate SVG curve paths dynamically
     const svgWidth = 700;
     const svgHeight = 180;
@@ -86,8 +83,9 @@ export default function OverviewSection({ showToast }) {
         return paddingLeft + (index / (total - 1)) * usableWidth;
     };
     const getY = (val) => {
-        const max = currentData.maxY || 10;
-        const ratio = val / max;
+        const max = currentData.maxY ?? 10;
+        const min = currentData.minY ?? 0;
+        const ratio = (val - min) / (max - min);
         return paddingTop + (1 - ratio) * usableHeight;
     };
     // Generate smooth SVG Path string for series
@@ -187,7 +185,7 @@ export default function OverviewSection({ showToast }) {
                     setLatestCreatedLink(null);
                 }
                 showToast(`Removed link: ${linkName}`);
-                loadData();
+                refreshOverview();
             } else {
                 showToast(data.error || 'Failed to remove link');
             }
@@ -216,7 +214,7 @@ export default function OverviewSection({ showToast }) {
                 setLinksList((prev) => [data.link, ...prev]);
                 showToast(`Affiliate link ready for: ${data.link.name || 'product'}!`);
                 setProductUrl('');
-                loadData();
+                refreshOverview();
             }
             else {
                 showToast(data.error || 'Failed to generate link');
@@ -729,7 +727,7 @@ export default function OverviewSection({ showToast }) {
             {hoveredPointIndex !== null && (<div className="animate-fade-in" style={{
                 position: 'absolute',
                 top: '10px',
-                left: `${(hoveredPointIndex / (currentData.labels.length - 1)) * 80 + 10}%`,
+                left: `${(hoveredPointIndex / Math.max(1, currentData.labels.length - 1)) * 80 + 10}%`,
                 transform: 'translateX(-50%)',
                 backgroundColor: '#12092C',
                 color: '#FFFFFF',
@@ -754,7 +752,7 @@ export default function OverviewSection({ showToast }) {
                   </div>)}
               </div>)}
 
-            {!hasTraffic && (<div style={{
+            {!hasChartData && (<div style={{
                 position: 'absolute',
                 inset: '10px 10px 35px 35px',
                 display: 'flex',
@@ -770,10 +768,10 @@ export default function OverviewSection({ showToast }) {
             }}>
                 <BarChart3 size={28} color="#94A3B8" style={{ marginBottom: '0.375rem' }}/>
                 <div style={{ fontWeight: 700, fontSize: '0.9375rem', color: '#1E1B4B', marginBottom: '0.25rem' }}>
-                  No traffic recorded for this period
+                  {activeChartTab === 'Revenue' ? 'No sales or commission recorded' : 'No traffic recorded for this period'}
                 </div>
                 <div style={{ fontSize: '0.8125rem', color: '#64748B' }}>
-                  Create and share your affiliate tracking links to see live trends here!
+                  {activeChartTab === 'Revenue' ? 'Assigned Amazon reports appear here.' : 'Create and share your affiliate tracking links to see live trends here!'}
                 </div>
               </div>)}
 

@@ -1,6 +1,8 @@
 import bcrypt from 'bcryptjs';
+import { AmazonReportError, saveAmazonReport } from '../services/amazonReportImport.js';
 import { query } from '../db/index.js';
 import { realtimeHub } from '../utils/realtime.js';
+import { refreshMarketplacesFromDb, parseAmazonUrl, detectMarketplace, getAffiliateTagForMarketplace } from '../utils/amazon.js';
 export async function getAdminOverview(req, res) {
     try {
         // 1. User metrics
@@ -203,38 +205,40 @@ export async function getPlatformReports(req, res) {
         const monthlyReports = await query(`
       SELECT
         month,
-        COUNT(*)::int as total_records,
-        SUM(ordered_count)::int as total_ordered,
-        SUM(shipped_count)::int as total_shipped,
-        SUM(returned_count)::int as total_returned,
-        SUM(revenue_amount)::numeric as total_revenue,
-        SUM(commission_amount)::numeric as total_commission
+        COALESCE(SUM(ordered_count), 0)::int as total_ordered,
+        COALESCE(SUM(shipped_count), 0)::int as total_shipped,
+        COALESCE(SUM(returned_count), 0)::int as total_returned,
+        COALESCE(SUM(revenue_amount), 0)::numeric as total_revenue,
+        COALESCE(SUM(commission_amount) FILTER (WHERE user_id IS NOT NULL), 0) as total_commission,
+        COALESCE(SUM(commission_amount) FILTER (WHERE user_id IS NULL), 0) as unassigned_earnings
       FROM earnings_reports
       GROUP BY month
-      ORDER BY month DESC
+      ORDER BY MAX(created_at) DESC
     `);
         // 2. Country Breakdown
         const countryBreakdown = await query(`
       SELECT
         country,
-        COUNT(*)::int as orders_count,
-        SUM(revenue_amount)::numeric as revenue,
-        SUM(commission_amount)::numeric as commission
+        COALESCE(SUM(ordered_count), 0)::int as orders_count,
+        COALESCE(SUM(revenue_amount), 0)::numeric as revenue,
+        COALESCE(SUM(commission_amount) FILTER (WHERE user_id IS NOT NULL), 0) as commission,
+        COALESCE(SUM(commission_amount) FILTER (WHERE user_id IS NULL), 0) as unassigned_earnings
       FROM earnings_reports
       GROUP BY country
-      ORDER BY revenue DESC
+      ORDER BY commission DESC, revenue DESC
     `);
         // 3. Top affiliate revenue drivers
         const topAffiliates = await query(`
       SELECT
         u.id, u.name, u.email,
-        COUNT(e.id)::int as items_sold,
+        COALESCE(SUM(e.shipped_count), 0)::int as items_sold,
         COALESCE(SUM(e.revenue_amount), 0)::numeric as revenue_generated,
         COALESCE(SUM(e.commission_amount), 0)::numeric as commission_earned
       FROM users u
       JOIN earnings_reports e ON u.id = e.user_id
+      WHERE u.role != 'admin'
       GROUP BY u.id
-      ORDER BY revenue_generated DESC
+      ORDER BY commission_earned DESC, revenue_generated DESC
       LIMIT 10
     `);
         return res.json({
@@ -246,12 +250,14 @@ export async function getPlatformReports(req, res) {
                 totalReturned: r.total_returned,
                 totalRevenue: parseFloat(r.total_revenue),
                 totalCommission: parseFloat(r.total_commission),
+                unassignedEarnings: parseFloat(r.unassigned_earnings),
             })),
             byCountry: countryBreakdown.rows.map(r => ({
                 country: r.country,
                 ordersCount: r.orders_count,
                 revenue: parseFloat(r.revenue),
                 commission: parseFloat(r.commission),
+                unassignedEarnings: parseFloat(r.unassigned_earnings),
             })),
             topAffiliates: topAffiliates.rows.map(r => ({
                 id: r.id,
@@ -406,103 +412,22 @@ export async function getAllLinks(req, res) {
         return res.status(500).json({ success: false, error: err.message });
     }
 }
-/**
- * Attributed Order Ingestion:
- * Processes Amazon orders & earnings, matching ascsubtag (<userId>__<linkId>)
- * and crediting the correct partner's commission balance independently.
- */
 export async function importAmazonOrders(req, res) {
     try {
-        const { orders, month } = req.body;
-        if (!Array.isArray(orders) || orders.length === 0) {
-            return res.status(400).json({ success: false, error: 'orders array is required' });
+        const report = await saveAmazonReport(req.body);
+        if (report.duplicateCount < report.orders.length) {
+            realtimeHub.broadcast({
+                type: 'EARNINGS_UPDATED', month: report.month,
+                attributedCount: report.attributedCount, unattributedCount: report.unattributedCount,
+            });
         }
-        const currentMonth = month || new Date().toLocaleString('en-US', { month: 'short', year: 'numeric' });
-        let attributedCount = 0;
-        let unattributedCount = 0;
-        const processedResults = [];
-        for (const order of orders) {
-            // Expected order structure: { asin, productName, revenue, commission, ascsubtag, country }
-            const subtag = (order.ascsubtag || order.subtag || '').trim();
-            let userId = '';
-            let linkId = '';
-            if (subtag.includes('__')) {
-                const parts = subtag.split('__');
-                userId = parts[0];
-                linkId = parts[1];
-            }
-            else if (subtag) {
-                userId = subtag;
-            }
-            // Check if user exists
-            let userRes = userId ? await query('SELECT id, name, commission_rate FROM users WHERE id = $1', [userId]) : { rows: [] };
-            if (userRes.rows.length === 0 && linkId) {
-                // Fallback: look up user by linkId
-                const linkRes = await query('SELECT user_id FROM affiliate_links WHERE id = $1', [linkId]);
-                if (linkRes.rows.length > 0) {
-                    userId = linkRes.rows[0].user_id;
-                    userRes = await query('SELECT id, name, commission_rate FROM users WHERE id = $1', [userId]);
-                }
-            }
-            const rawCommission = parseFloat(order.commission || order.commissionAmount || 0);
-            const rawRevenue = parseFloat(order.revenue || order.revenueAmount || 0);
-            const productName = order.productName || order.title || `Amazon Item (${order.asin || 'General'})`;
-            const country = order.country || 'US';
-            if (userRes.rows.length > 0) {
-                const partner = userRes.rows[0];
-                const commissionRate = parseFloat(partner.commission_rate) || 0.70;
-                const partnerCommission = parseFloat((rawCommission * commissionRate).toFixed(2));
-                // Insert into earnings_reports
-                await query(`INSERT INTO earnings_reports (
-            user_id, link_id, month, product_name, ordered_count, shipped_count,
-            returned_count, revenue_amount, commission_amount, status, country
-          ) VALUES ($1, $2, $3, $4, 1, 1, 0, $5, $6, 'active', $7)`, [userId, linkId || null, currentMonth, productName, rawRevenue, partnerCommission, country]);
-                // Update partner's owed and lifetime earnings
-                const updatedUser = await query(`UPDATE users SET
-            currently_owed = currently_owed + $1,
-            lifetime_earnings = lifetime_earnings + $1,
-            updated_at = NOW()
-           WHERE id = $2
-           RETURNING currently_owed, lifetime_earnings`, [partnerCommission, userId]);
-                attributedCount++;
-                processedResults.push({
-                    asin: order.asin,
-                    userId,
-                    partnerName: partner.name,
-                    rawCommission,
-                    commissionRate: `${(commissionRate * 100).toFixed(0)}%`,
-                    partnerEarned: partnerCommission,
-                    newCurrentlyOwed: parseFloat(updatedUser.rows[0].currently_owed),
-                    status: 'attributed'
-                });
-            }
-            else {
-                unattributedCount++;
-                processedResults.push({
-                    asin: order.asin,
-                    subtag,
-                    rawCommission,
-                    status: 'unattributed_user_not_found'
-                });
-            }
+        return res.json(report);
+    } catch (error) {
+        if (error instanceof AmazonReportError) {
+            return res.status(error.status).json({ success: false, error: error.message });
         }
-        // Broadcast SSE update so open admin/partner dashboards immediately reflect the earnings
-        realtimeHub.broadcast({
-            type: 'EARNINGS_UPDATED',
-            month: currentMonth,
-            attributedCount,
-        });
-        return res.json({
-            success: true,
-            message: `Processed ${orders.length} orders: ${attributedCount} successfully attributed to partners, ${unattributedCount} unattributed`,
-            attributedCount,
-            unattributedCount,
-            orders: processedResults,
-        });
-    }
-    catch (err) {
-        console.error('importAmazonOrders error:', err);
-        return res.status(500).json({ success: false, error: err.message });
+        console.error('importAmazonOrders error:', error);
+        return res.status(500).json({ success: false, error: 'Could not save the Amazon report. Check the database connection and try again.' });
     }
 }
 
@@ -581,6 +506,367 @@ export async function createUserByAdmin(req, res) {
         });
     } catch (err) {
         console.error('createUserByAdmin error:', err);
+        return res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
+ * Get all Amazon Affiliate Tags & Marketplaces
+ */
+export async function getAdminAmazonTags(req, res) {
+    try {
+        const result = await query(`
+            SELECT
+                id, country_code, country_name, flag, domain, match_domains,
+                tag, currency_symbol, currency_code, default_price,
+                default_original_price, is_active, is_primary, created_at, updated_at
+            FROM amazon_tags
+            ORDER BY is_primary DESC, country_name ASC
+        `);
+
+        return res.json({
+            success: true,
+            tags: result.rows.map(r => ({
+                id: r.id,
+                countryCode: r.country_code,
+                countryName: r.country_name,
+                flag: r.flag,
+                domain: r.domain,
+                matchDomains: typeof r.match_domains === 'string' ? JSON.parse(r.match_domains) : r.match_domains,
+                tag: r.tag,
+                currencySymbol: r.currency_symbol,
+                currencyCode: r.currency_code,
+                defaultPrice: r.default_price,
+                defaultOriginalPrice: r.default_original_price,
+                isActive: Boolean(r.is_active),
+                isPrimary: Boolean(r.is_primary),
+                createdAt: r.created_at,
+                updatedAt: r.updated_at,
+            })),
+            totalTags: result.rows.length,
+            activeCount: result.rows.filter(r => r.is_active).length,
+        });
+    } catch (err) {
+        console.error('getAdminAmazonTags error:', err);
+        return res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
+ * Create a new Amazon Affiliate Tag / Marketplace
+ */
+export async function createAdminAmazonTag(req, res) {
+    try {
+        const {
+            countryCode,
+            countryName,
+            flag,
+            domain,
+            matchDomains,
+            tag,
+            currencySymbol,
+            currencyCode,
+            defaultPrice,
+            defaultOriginalPrice,
+            isActive,
+            isPrimary,
+        } = req.body;
+
+        if (!countryCode || !countryName || !domain || !tag) {
+            return res.status(400).json({
+                success: false,
+                error: 'Country code, country name, domain, and affiliate tracking tag are required.',
+            });
+        }
+
+        const cleanCode = countryCode.trim().toUpperCase();
+        const cleanDomain = domain.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/$/, '');
+        const cleanTag = tag.trim();
+
+        let parsedMatch = [];
+        if (Array.isArray(matchDomains) && matchDomains.length > 0) {
+            parsedMatch = matchDomains;
+        } else {
+            const nakedDomain = cleanDomain.replace(/^www\./, '');
+            parsedMatch = [nakedDomain];
+        }
+
+        // If marked primary, unset other primaries
+        if (isPrimary) {
+            await query('UPDATE amazon_tags SET is_primary = false WHERE is_primary = true');
+        }
+
+        const result = await query(`
+            INSERT INTO amazon_tags (
+                country_code, country_name, flag, domain, match_domains,
+                tag, currency_symbol, currency_code, default_price,
+                default_original_price, is_active, is_primary, created_at, updated_at
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW(), NOW())
+            RETURNING *
+        `, [
+            cleanCode,
+            countryName.trim(),
+            flag ? flag.trim() : '🌐',
+            cleanDomain,
+            JSON.stringify(parsedMatch),
+            cleanTag,
+            currencySymbol ? currencySymbol.trim() : '$',
+            currencyCode ? currencyCode.trim().toUpperCase() : 'USD',
+            defaultPrice || '$29.99',
+            defaultOriginalPrice || '$39.99',
+            isActive !== false,
+            Boolean(isPrimary),
+        ]);
+
+        // Refresh in-memory marketplaces and tags immediately
+        await refreshMarketplacesFromDb(query);
+
+        const row = result.rows[0];
+        return res.status(201).json({
+            success: true,
+            message: `Amazon tag for ${row.country_name} (${row.country_code}) added successfully!`,
+            tag: {
+                id: row.id,
+                countryCode: row.country_code,
+                countryName: row.country_name,
+                flag: row.flag,
+                domain: row.domain,
+                matchDomains: typeof row.match_domains === 'string' ? JSON.parse(row.match_domains) : row.match_domains,
+                tag: row.tag,
+                currencySymbol: row.currency_symbol,
+                currencyCode: row.currency_code,
+                defaultPrice: row.default_price,
+                defaultOriginalPrice: row.default_original_price,
+                isActive: Boolean(row.is_active),
+                isPrimary: Boolean(row.is_primary),
+            },
+        });
+    } catch (err) {
+        console.error('createAdminAmazonTag error:', err);
+        if (err.message && err.message.includes('unique constraint')) {
+            return res.status(400).json({
+                success: false,
+                error: 'An Amazon tag for this country code already exists. Please edit the existing entry instead.',
+            });
+        }
+        return res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
+ * Update an existing Amazon Affiliate Tag / Marketplace
+ */
+export async function updateAdminAmazonTag(req, res) {
+    try {
+        const id = req.params.id || req.body.id;
+        if (!id) {
+            return res.status(400).json({ success: false, error: 'Tag ID is required.' });
+        }
+
+        const {
+            countryName,
+            flag,
+            domain,
+            matchDomains,
+            tag,
+            currencySymbol,
+            currencyCode,
+            defaultPrice,
+            defaultOriginalPrice,
+            isActive,
+            isPrimary,
+        } = req.body;
+
+        const currentRes = await query('SELECT * FROM amazon_tags WHERE id = $1', [id]);
+        if (currentRes.rows.length === 0) {
+            return res.status(404).json({ success: false, error: 'Amazon tag entry not found.' });
+        }
+        const current = currentRes.rows[0];
+
+        const updatedCountryName = countryName !== undefined ? countryName.trim() : current.country_name;
+        const updatedFlag = flag !== undefined ? flag.trim() : current.flag;
+        const updatedDomain = domain !== undefined
+            ? domain.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/$/, '')
+            : current.domain;
+        const updatedTag = tag !== undefined ? tag.trim() : current.tag;
+        const updatedSymbol = currencySymbol !== undefined ? currencySymbol.trim() : current.currency_symbol;
+        const updatedCurrency = currencyCode !== undefined ? currencyCode.trim().toUpperCase() : current.currency_code;
+        const updatedPrice = defaultPrice !== undefined ? defaultPrice.trim() : current.default_price;
+        const updatedOrigPrice = defaultOriginalPrice !== undefined ? defaultOriginalPrice.trim() : current.default_original_price;
+        const updatedActive = isActive !== undefined ? Boolean(isActive) : current.is_active;
+        const updatedPrimary = isPrimary !== undefined ? Boolean(isPrimary) : current.is_primary;
+
+        let parsedMatch = current.match_domains;
+        if (matchDomains !== undefined) {
+            if (Array.isArray(matchDomains) && matchDomains.length > 0) {
+                parsedMatch = matchDomains;
+            } else {
+                parsedMatch = [updatedDomain.replace(/^www\./, '')];
+            }
+        }
+
+        if (updatedPrimary && !current.is_primary) {
+            await query('UPDATE amazon_tags SET is_primary = false WHERE id != $1', [id]);
+        }
+
+        const updateResult = await query(`
+            UPDATE amazon_tags SET
+                country_name = $1,
+                flag = $2,
+                domain = $3,
+                match_domains = $4,
+                tag = $5,
+                currency_symbol = $6,
+                currency_code = $7,
+                default_price = $8,
+                default_original_price = $9,
+                is_active = $10,
+                is_primary = $11,
+                updated_at = NOW()
+            WHERE id = $12
+            RETURNING *
+        `, [
+            updatedCountryName,
+            updatedFlag,
+            updatedDomain,
+            JSON.stringify(parsedMatch),
+            updatedTag,
+            updatedSymbol,
+            updatedCurrency,
+            updatedPrice,
+            updatedOrigPrice,
+            updatedActive,
+            updatedPrimary,
+            id,
+        ]);
+
+        // Refresh in-memory marketplaces and tags immediately
+        await refreshMarketplacesFromDb(query);
+
+        const row = updateResult.rows[0];
+        return res.json({
+            success: true,
+            message: `Tag for ${row.country_name} updated to "${row.tag}" successfully!`,
+            tag: {
+                id: row.id,
+                countryCode: row.country_code,
+                countryName: row.country_name,
+                flag: row.flag,
+                domain: row.domain,
+                matchDomains: typeof row.match_domains === 'string' ? JSON.parse(row.match_domains) : row.match_domains,
+                tag: row.tag,
+                currencySymbol: row.currency_symbol,
+                currencyCode: row.currency_code,
+                defaultPrice: row.default_price,
+                defaultOriginalPrice: row.default_original_price,
+                isActive: Boolean(row.is_active),
+                isPrimary: Boolean(row.is_primary),
+            },
+        });
+    } catch (err) {
+        console.error('updateAdminAmazonTag error:', err);
+        return res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
+ * Delete an Amazon Affiliate Tag
+ */
+export async function deleteAdminAmazonTag(req, res) {
+    try {
+        const id = req.params.id || req.body.id;
+        if (!id) {
+            return res.status(400).json({ success: false, error: 'Tag ID is required.' });
+        }
+
+        const check = await query('SELECT * FROM amazon_tags WHERE id = $1', [id]);
+        if (check.rows.length === 0) {
+            return res.status(404).json({ success: false, error: 'Amazon tag entry not found.' });
+        }
+
+        const tagToDelete = check.rows[0];
+        if (tagToDelete.is_primary) {
+            return res.status(400).json({
+                success: false,
+                error: 'Cannot delete the primary master marketplace (US). You can edit its tag instead.',
+            });
+        }
+
+        await query('DELETE FROM amazon_tags WHERE id = $1', [id]);
+
+        // Refresh in-memory marketplaces and tags immediately
+        await refreshMarketplacesFromDb(query);
+
+        return res.json({
+            success: true,
+            message: `Amazon tag for ${tagToDelete.country_name} (${tagToDelete.country_code}) deleted successfully.`,
+            id,
+        });
+    } catch (err) {
+        console.error('deleteAdminAmazonTag error:', err);
+        return res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
+ * Test URL Resolution against current database tags
+ */
+export async function testAmazonTagResolution(req, res) {
+    try {
+        const { url } = req.body;
+        if (!url) {
+            return res.status(400).json({ success: false, error: 'Product URL is required for testing.' });
+        }
+
+        const market = detectMarketplace(url);
+        const tag = getAffiliateTagForMarketplace(market);
+        const parsed = parseAmazonUrl(url);
+
+        return res.json({
+            success: true,
+            testUrl: url,
+            detectedMarketplace: market.name,
+            countryCode: market.code,
+            flag: market.flag,
+            domain: market.domain,
+            activeTag: tag,
+            affiliateUrl: parsed.affiliateUrl,
+            asin: parsed.asin,
+            title: parsed.title,
+        });
+    } catch (err) {
+        console.error('testAmazonTagResolution error:', err);
+        return res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
+ * Public endpoint to get active marketplaces list for Link Studio & storefronts
+ */
+export async function getActiveMarketplaces(req, res) {
+    try {
+        await refreshMarketplacesFromDb(query);
+        const result = await query(`
+            SELECT country_code, country_name, flag, domain, currency_symbol, currency_code, is_primary
+            FROM amazon_tags
+            WHERE is_active = true
+            ORDER BY is_primary DESC, country_name ASC
+        `);
+
+        return res.json({
+            success: true,
+            marketplaces: result.rows.map(r => ({
+                code: r.country_code,
+                name: r.country_name,
+                flag: r.flag,
+                domain: r.domain,
+                currencySymbol: r.currency_symbol,
+                currencyCode: r.currency_code,
+                isPrimary: Boolean(r.is_primary),
+            })),
+        });
+    } catch (err) {
+        console.error('getActiveMarketplaces error:', err);
         return res.status(500).json({ success: false, error: err.message });
     }
 }

@@ -3,12 +3,19 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { HelpCircle, MessageCircle, Calendar, RefreshCw, Play, Copy, Sparkles, Eye, X } from 'lucide-react';
 import { authFetch } from '@/utils/auth';
+import { useEarningsRefresh } from '@/hooks/useEarningsRefresh';
 import ShowcaseCreatedModal from '@/components/ShowcaseCreatedModal';
 export default function EarningsSection({ showToast }) {
+    const currentMonthLabel = new Date().toLocaleString('en-US', { month: 'short', year: 'numeric' });
+    const prevDate = new Date();
+    prevDate.setMonth(prevDate.getMonth() - 1);
+    const lastMonthLabel = prevDate.toLocaleString('en-US', { month: 'short', year: 'numeric' });
+
     const [productUrl, setProductUrl] = useState('');
-    const [activeMonthFilter, setActiveMonthFilter] = useState('this');
-    const [selectedMonth, setSelectedMonth] = useState('September 2026');
+    const [activeMonthFilter, setActiveMonthFilter] = useState('all');
+    const [selectedMonth, setSelectedMonth] = useState('All months');
     const [selectedCountry, setSelectedCountry] = useState('All countries');
+    const [availableMonths, setAvailableMonths] = useState([]);
     const [showHistory, setShowHistory] = useState(true);
     const [hoveredPointIndex, setHoveredPointIndex] = useState(null);
     const [isCreating, setIsCreating] = useState(false);
@@ -16,29 +23,31 @@ export default function EarningsSection({ showToast }) {
     const [copiedType, setCopiedType] = useState(null);
     const [reports, setReports] = useState([]);
     const [isLoadingReports, setIsLoadingReports] = useState(false);
-    const fetchEarnings = React.useCallback(async () => {
+    const fetchEarnings = React.useCallback(async (signal) => {
         try {
             setIsLoadingReports(true);
-            const res = await authFetch(`/api/dashboard/earnings?month=${encodeURIComponent(selectedMonth)}&country=${encodeURIComponent(selectedCountry)}`);
+            const res = await authFetch(`/api/dashboard/earnings?month=${encodeURIComponent(selectedMonth)}&country=${encodeURIComponent(selectedCountry)}`, { signal });
             const data = await res.json();
             if (data.success && Array.isArray(data.reports)) {
                 setReports(data.reports);
+                if (Array.isArray(data.availableMonths)) {
+                    setAvailableMonths(data.availableMonths);
+                }
             }
             else {
                 setReports([]);
             }
         }
         catch (err) {
+            if (signal.aborted) return;
             console.error('Error fetching earnings:', err);
             setReports([]);
         }
         finally {
-            setIsLoadingReports(false);
+            if (!signal.aborted) setIsLoadingReports(false);
         }
     }, [selectedMonth, selectedCountry]);
-    React.useEffect(() => {
-        fetchEarnings();
-    }, [fetchEarnings]);
+    const refreshEarnings = useEarningsRefresh(fetchEarnings);
     const getFullUrl = (path) => {
         if (!path) return '';
         if (path.startsWith('http://') || path.startsWith('https://')) return path;
@@ -68,7 +77,7 @@ export default function EarningsSection({ showToast }) {
                 setCreatedLinkModal(data.link);
                 showToast(`Created tracking link for: ${data.link.name}!`);
                 setProductUrl('');
-                fetchEarnings();
+                refreshEarnings();
             }
             else {
                 showToast(data.error || 'Failed to generate link');
@@ -304,8 +313,23 @@ export default function EarningsSection({ showToast }) {
         {/* Filter buttons bar */}
         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center', marginBottom: '1.25rem' }}>
           <button onClick={() => {
+            setActiveMonthFilter('all');
+            setSelectedMonth('All months');
+        }} style={{
+            padding: '0.5rem 1rem',
+            borderRadius: '10px',
+            border: 'none',
+            backgroundColor: activeMonthFilter === 'all' ? '#7C00FF' : '#F3F4F6',
+            color: activeMonthFilter === 'all' ? '#FFFFFF' : '#4B5563',
+            fontWeight: 700,
+            fontSize: '0.875rem',
+            cursor: 'pointer',
+        }}>
+            All time
+          </button>
+          <button onClick={() => {
             setActiveMonthFilter('this');
-            setSelectedMonth('September 2026');
+            setSelectedMonth(currentMonthLabel);
         }} style={{
             padding: '0.5rem 1rem',
             borderRadius: '10px',
@@ -320,7 +344,7 @@ export default function EarningsSection({ showToast }) {
           </button>
           <button onClick={() => {
             setActiveMonthFilter('last');
-            setSelectedMonth('August 2026');
+            setSelectedMonth(lastMonthLabel);
         }} style={{
             padding: '0.5rem 1rem',
             borderRadius: '10px',
@@ -338,11 +362,17 @@ export default function EarningsSection({ showToast }) {
             <select value={selectedMonth} onChange={(e) => {
             const val = e.target.value;
             setSelectedMonth(val);
-            if (val.includes('August')) {
+            if (val === 'All months') {
+                setActiveMonthFilter('all');
+            }
+            else if (val === lastMonthLabel) {
                 setActiveMonthFilter('last');
             }
-            else if (val.includes('September')) {
+            else if (val === currentMonthLabel) {
                 setActiveMonthFilter('this');
+            }
+            else {
+                setActiveMonthFilter('custom');
             }
         }} style={{
             padding: '0.5rem 1rem',
@@ -355,25 +385,25 @@ export default function EarningsSection({ showToast }) {
             cursor: 'pointer',
             outline: 'none',
         }}>
-              <option value="September 2026">September 2026</option>
-              <option value="August 2026">August 2026</option>
-              <option value="July 2026">July 2026</option>
-              <option value="June 2026">June 2026</option>
+              <option value="All months">All months</option>
+              {Array.from(new Set([currentMonthLabel, lastMonthLabel, ...availableMonths])).map((m) => (
+                <option key={m} value={m}>{m}</option>
+              ))}
             </select>
           </div>
 
           <select value={selectedCountry} onChange={(e) => setSelectedCountry(e.target.value)} className="input-field" style={{ width: 'auto', padding: '0.5rem 0.875rem', fontSize: '0.875rem', borderRadius: '10px' }}>
             <option value="All countries">All countries</option>
-            <option value="United States">United States 🇺🇸</option>
-            <option value="United Kingdom">United Kingdom 🇬🇧</option>
-            <option value="Canada">Canada 🇨🇦</option>
-            <option value="Germany">Germany 🇩🇪</option>
-            <option value="France">France 🇫🇷</option>
-            <option value="Italy">Italy 🇮🇹</option>
-            <option value="Spain">Spain 🇪🇸</option>
+            <option value="US">United States 🇺🇸</option>
+            <option value="GB">United Kingdom 🇬🇧</option>
+            <option value="CA">Canada 🇨🇦</option>
+            <option value="DE">Germany 🇩🇪</option>
+            <option value="FR">France 🇫🇷</option>
+            <option value="IT">Italy 🇮🇹</option>
+            <option value="ES">Spain 🇪🇸</option>
           </select>
 
-          <button onClick={() => showToast('Refreshed earnings data!')} style={{
+          <button onClick={() => { refreshEarnings(); showToast('Refreshed earnings data!'); }} style={{
             width: '36px',
             height: '36px',
             borderRadius: '10px',
@@ -440,7 +470,7 @@ export default function EarningsSection({ showToast }) {
               <li><strong>Returns</strong> = Customer returned it (commission is deducted)</li>
             </ul>
             <p style={{ marginTop: '0.5rem', fontSize: '0.75rem', color: '#0284C7' }}>
-              Data refreshes twice a week. Earnings shown are estimates until Amazon finalizes them (~60 days).
+              Earnings update when an Amazon report is imported.
             </p>
           </div>
         </div>
@@ -530,7 +560,7 @@ export default function EarningsSection({ showToast }) {
           <div style={{ fontSize: '1.75rem', fontWeight: 800, color: '#06B6D4', margin: '0.25rem 0' }}>
             Rs. {dynamicData.earningsTotal.toLocaleString()}
           </div>
-          <span style={{ fontSize: '0.75rem', color: '#94A3B8' }}>Commission you've earned</span>
+          <span style={{ fontSize: '0.75rem', color: '#94A3B8' }}>Commission credited to your account</span>
         </div>
 
         <div className="ilearner-card">
@@ -578,21 +608,8 @@ export default function EarningsSection({ showToast }) {
       <div className="ilearner-card" style={{ padding: '1.5rem' }}>
         <h3 style={{ fontSize: '1.125rem', fontWeight: 800, color: '#1E1B4B' }}>Earnings Details</h3>
         <p style={{ fontSize: '0.8125rem', color: '#6B7280', margin: '0.375rem 0 1rem' }}>
-          Each row shows a product sold through your links. Amazon may not itemize all sales — your total earnings above include cross-sells we cannot list here.
+          Each row comes from an Amazon report assigned to your account. Tracking ID summaries can cover multiple products.
         </p>
-
-        <div style={{
-            padding: '1rem',
-            borderRadius: '12px',
-            backgroundColor: '#FEFCE8',
-            border: '1px solid #FEF08A',
-            color: '#854D0E',
-            fontSize: '0.8125rem',
-            lineHeight: 1.5,
-            marginBottom: '1.25rem',
-        }}>
-          <strong>Heads up:</strong> Per-product attribution is an estimate. Amazon doesn't tell us which exact link drove each sale, so we infer it from your reservations and our scoring rules. The totals above are accurate; individual rows may shift as we refine the model.
-        </div>
 
         <div style={{ overflowX: 'auto', marginBottom: '2rem' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.8438rem' }}>

@@ -2,6 +2,7 @@
 import React, { useState } from 'react';
 import { Calendar, Download, Eye, CheckCircle2, ChevronDown, Clock, Image as ImageIcon } from 'lucide-react';
 import { authFetch } from '@/utils/auth';
+import { useEarningsRefresh } from '@/hooks/useEarningsRefresh';
 export default function PayoutsSection({ showToast }) {
     const [activeHistoryFilter, setActiveHistoryFilter] = useState('all');
     const [showPayoutsGuide, setShowPayoutsGuide] = useState(true);
@@ -10,12 +11,12 @@ export default function PayoutsSection({ showToast }) {
     const [payoutsList, setPayoutsList] = useState([]);
     const [monthBreakdown, setMonthBreakdown] = useState([]);
     const [isLoading, setIsLoading] = useState(false);
-    const loadPayoutsData = React.useCallback(async () => {
+    const loadPayoutsData = React.useCallback(async (signal) => {
         try {
             setIsLoading(true);
             const [payoutsRes, statsRes] = await Promise.all([
-                authFetch('/api/dashboard/payouts'),
-                authFetch('/api/dashboard/stats'),
+                authFetch('/api/dashboard/payouts', { signal }),
+                authFetch('/api/dashboard/stats', { signal }),
             ]);
             const payoutsData = await payoutsRes.json();
             const statsData = await statsRes.json();
@@ -30,15 +31,13 @@ export default function PayoutsSection({ showToast }) {
             }
         }
         catch (err) {
-            console.error('Failed to load payouts data:', err);
+            if (!signal.aborted) console.error('Failed to load payouts data:', err);
         }
         finally {
-            setIsLoading(false);
+            if (!signal.aborted) setIsLoading(false);
         }
     }, []);
-    React.useEffect(() => {
-        loadPayoutsData();
-    }, [loadPayoutsData]);
+    useEarningsRefresh(loadPayoutsData);
     const filteredPayouts = payoutsList.filter(tx => {
         if (activeHistoryFilter === 'all')
             return true;

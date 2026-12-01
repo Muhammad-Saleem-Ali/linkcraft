@@ -1,6 +1,7 @@
 'use client';
 import { useEffect } from 'react';
 import { usePathname } from 'next/navigation';
+import { earningsUpdatedEvent } from '@/hooks/useEarningsRefresh';
 import { getAuthToken, getCurrentUser, logout } from '@/utils/auth';
 
 export default function SessionWatcher() {
@@ -92,6 +93,9 @@ export default function SessionWatcher() {
                 eventSource.onmessage = (event) => {
                     try {
                         const data = JSON.parse(event.data);
+                        if (data.type === 'EARNINGS_UPDATED') {
+                            window.dispatchEvent(new Event(earningsUpdatedEvent));
+                        }
                         if (data.type === 'USER_STATUS_CHANGED') {
                             const currentUser = getCurrentUser();
                             if (currentUser && data.userId === currentUser.id) {
