@@ -1,9 +1,11 @@
 import { pool } from './index.js';
+import { reserveSharedTrackingIds } from './sharedTrackingIds.js';
 export async function runMigrations() {
     console.log('Running PostgreSQL migrations...');
     const client = await pool.connect();
     try {
         await client.query('BEGIN');
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended('ilearner-db-migrate', 0))");
         // 1. Users Table
         await client.query(`
       CREATE TABLE IF NOT EXISTS users (
@@ -151,6 +153,18 @@ export async function runMigrations() {
         updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
       );
     `);
+        // A tag keeps the same owner for historical reports, even after the partner rotates it.
+        // Shared marketplace IDs use the same unique namespace and have no partner.
+        await client.query(`CREATE TABLE IF NOT EXISTS partner_amazon_tracking_ids (
+            tag TEXT PRIMARY KEY CHECK (tag = LOWER(TRIM(tag)) AND tag <> ''),
+            user_id VARCHAR(50) REFERENCES users(id) ON DELETE SET NULL,
+            country_code VARCHAR(10),
+            active BOOLEAN NOT NULL DEFAULT FALSE,
+            CHECK (user_id IS NULL OR country_code IS NOT NULL)
+        )`);
+        await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_partner_amazon_tracking_active
+            ON partner_amazon_tracking_ids(user_id, country_code) WHERE active AND user_id IS NOT NULL`);
+        await reserveSharedTrackingIds(client);
         // Create helpful indices
         await client.query(`CREATE INDEX IF NOT EXISTS idx_amazon_tags_code ON amazon_tags(country_code);`);
         await client.query(`CREATE INDEX IF NOT EXISTS idx_amazon_tags_active ON amazon_tags(is_active);`);

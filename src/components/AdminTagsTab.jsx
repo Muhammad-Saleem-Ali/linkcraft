@@ -387,7 +387,7 @@ export default function AdminTagsTab({ tags = [], onRefresh, showToast }) {
                       No Amazon Tags Found
                     </div>
                     <div style={{ fontSize: '0.8125rem' }}>
-                      Click <strong>"Add New Tag"</strong> above to register your first regional tracking tag.
+                      Click <strong>Add New Tag</strong> above to register your first regional tracking tag.
                     </div>
                   </td>
                 </tr>
@@ -765,7 +765,7 @@ export default function AdminTagsTab({ tags = [], onRefresh, showToast }) {
                   required
                 />
                 <span style={{ fontSize: '0.75rem', color: '#64748B', marginTop: '0.25rem', display: 'block' }}>
-                  This exact tag will be attached to all outgoing links from this marketplace.
+                  Links use this shared tag when their creator has no dedicated tracking ID for this marketplace.
                 </span>
               </div>
 

@@ -163,9 +163,9 @@ export default function AdminPage() {
 
         {activeTab === 'tags' && (<AdminTagsTab tags={tags} onRefresh={loadAdminData} showToast={showToast}/>)}
 
-        {activeTab === 'users' && (<AdminUsersTab users={users} onUpdateStatus={handleUpdateStatus} onUpdateCommission={handleUpdateCommission} onCreateUser={handleCreateUser} showToast={showToast}/>)}
+        {activeTab === 'users' && (<AdminUsersTab users={users} marketplaces={tags} onUpdateStatus={handleUpdateStatus} onUpdateCommission={handleUpdateCommission} onCreateUser={handleCreateUser} showToast={showToast}/>)}
 
-        {activeTab === 'reports' && (<AdminReportsTab reports={reports} reportsFailed={reportsFailed} users={users} showToast={showToast} onRefresh={loadAdminData}/>)}
+        {activeTab === 'reports' && (<AdminReportsTab reports={reports} reportsFailed={reportsFailed} showToast={showToast} onRefresh={loadAdminData}/>)}
 
         {activeTab === 'payouts' && (<AdminPayoutsTab payouts={payouts} onProcessPayout={handleProcessPayout} showToast={showToast}/>)}
 

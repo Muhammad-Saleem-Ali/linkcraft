@@ -2,8 +2,9 @@
 import React, { useState } from 'react';
 import { Search, CheckCircle, XCircle, ExternalLink, Edit2, Check, X, CreditCard, Globe, Phone, Mail, Clock, UserPlus } from 'lucide-react';
 import CreateUserModal from '@/components/CreateUserModal';
+import PartnerTrackingIds from '@/components/PartnerTrackingIds';
 
-export default function AdminUsersTab({ users, onUpdateStatus, onUpdateCommission, onCreateUser, showToast }) {
+export default function AdminUsersTab({ users, marketplaces, onUpdateStatus, onUpdateCommission, onCreateUser, showToast }) {
     const [statusFilter, setStatusFilter] = useState('all');
     const [searchQuery, setSearchQuery] = useState('');
     const [selectedUser, setSelectedUser] = useState(null);
@@ -467,7 +468,7 @@ export default function AdminUsersTab({ users, onUpdateStatus, onUpdateCommissio
                 </span>
               </div>
               <p style={{ fontSize: '0.75rem', color: '#64748B', margin: '0 0 0.5rem' }}>
-                The affiliate earns this % of Amazon's commission fee. The platform retains the remaining {(100 - (selectedUser.commissionRate * 100)).toFixed(0)}%.
+                The affiliate earns this % of Amazon’s commission fee. The platform retains the remaining {(100 - (selectedUser.commissionRate * 100)).toFixed(0)}%.
               </p>
               <div style={{ display: 'flex', gap: '0.5rem' }}>
                 <select
@@ -495,6 +496,8 @@ export default function AdminUsersTab({ users, onUpdateStatus, onUpdateCommissio
                 </select>
               </div>
             </div>
+
+            <PartnerTrackingIds key={selectedUser.id} userId={selectedUser.id} marketplaces={marketplaces} showToast={showToast}/>
 
             {/* Partner Info Details List */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.625rem', marginBottom: '1.25rem' }}>
@@ -554,6 +557,7 @@ export default function AdminUsersTab({ users, onUpdateStatus, onUpdateCommissio
       {isCreateModalOpen && (
         <CreateUserModal
           isOpen={isCreateModalOpen}
+          marketplaces={marketplaces}
           onClose={() => setIsCreateModalOpen(false)}
           onCreateUser={onCreateUser}
           showToast={showToast}

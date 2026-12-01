@@ -113,6 +113,15 @@ export const MARKETPLACE_LIST = Object.values(MARKETPLACES).filter(
     (item, index, self) => index === self.findIndex((t) => t.code === item.code)
 );
 
+// Keep the built-in fallbacks reserved even when the admin changes a marketplace's tag.
+const builtInTrackingIds = MARKETPLACE_LIST.map(market => market.defaultTag);
+export function configuredSharedTrackingIds() {
+    const environmentTags = Object.entries(process.env)
+        .filter(([key]) => key === 'AMAZON_PARTNER_TAG' || key.startsWith('AMAZON_TAG_'))
+        .map(([, value]) => value);
+    return [...new Set([...builtInTrackingIds, ...environmentTags].map(tag => tag.trim().toLowerCase()).filter(Boolean))];
+}
+
 // Backward compatibility with REGIONAL_MARKETPLACES
 export const REGIONAL_MARKETPLACES = MARKETPLACES;
 
@@ -498,65 +507,43 @@ export function detectVisitorCountry(req, fallbackCountry = 'US') {
     return fallbackCountry;
 }
 
+export function withAmazonTracking(url, tag, userId, linkId) {
+    const hashIndex = url.indexOf('#');
+    const base = hashIndex < 0 ? url : url.slice(0, hashIndex);
+    const hash = hashIndex < 0 ? '' : url.slice(hashIndex);
+    const queryIndex = base.indexOf('?');
+    const path = queryIndex < 0 ? base : base.slice(0, queryIndex);
+    const params = new URLSearchParams(queryIndex < 0 ? '' : base.slice(queryIndex + 1));
+    params.set('tag', tag);
+    if (userId && linkId) params.set('ascsubtag', `${userId}__${linkId}`);
+    return `${path}?${params}${hash}`;
+}
+
 /**
  * Build a localized Amazon affiliate URL for the visitor's country:
  * - Directs to the product's origin Amazon marketplace (amazon.com, amazon.co.uk, amazon.ca, amazon.de, etc.)
  * - Applies authentic regional affiliate tag (e.g. AMAZON_TAG_UK / hk80c-21 for UK, hk80c-20 for US)
  * - Injects ascsubtag=<userId>__<linkId> for partner attribution
  */
-export function buildLocalizedAffiliateUrl({ asin, destinationUrl, fallbackAffiliateUrl, countryCode, userId, linkId }) {
+export function buildLocalizedAffiliateUrl({ asin, destinationUrl, fallbackAffiliateUrl, countryCode, userId, linkId, partnerTags }) {
     // 1. Identify product origin marketplace from destinationUrl or stored affiliate URL
-    const originMarket = destinationUrl
-        ? detectMarketplace(destinationUrl)
-        : (fallbackAffiliateUrl ? detectMarketplace(fallbackAffiliateUrl) : MARKETPLACES.US);
+    // The resolved URL includes the actual marketplace for shortened links and raw ASINs.
+    const originMarket = detectMarketplace(fallbackAffiliateUrl || destinationUrl);
 
     // 2. Target market: defaults to the product's own marketplace
     const targetCode = (countryCode || originMarket.code || 'US').toUpperCase();
     const market = MARKETPLACES[targetCode] || (targetCode === 'UK' ? MARKETPLACES.GB : null) || originMarket;
-    const subtagValue = userId && linkId ? `${userId}__${linkId}` : undefined;
-
-    // 3. If genuine ASIN is available and market is valid
-    if (asin && market) {
-        const regionalTag = getAffiliateTagForMarketplace(market);
-        let url = `https://${market.domain}/dp/${asin}?tag=${regionalTag}`;
-        if (subtagValue) {
-            url += `&ascsubtag=${subtagValue}`;
-        }
-        return {
-            url,
-            countryCode: market.code,
-            domain: market.domain,
-            flag: market.flag,
-            isLocalized: market.code !== originMarket.code,
-        };
-    }
-
-    // 4. Fallback: preserve original destination URL with proper marketplace tag
-    const fallbackTag = getAffiliateTagForMarketplace(originMarket);
-    let targetUrl = fallbackAffiliateUrl || destinationUrl || `https://${originMarket.domain}`;
-    try {
-        const u = new URL(targetUrl);
-        u.searchParams.set('tag', fallbackTag);
-        if (subtagValue) {
-            u.searchParams.set('ascsubtag', subtagValue);
-        }
-        targetUrl = u.toString();
-    } catch {
-        if (!targetUrl.includes('tag=')) {
-            const sep = targetUrl.includes('?') ? '&' : '?';
-            targetUrl = `${targetUrl}${sep}tag=${fallbackTag}`;
-        }
-        if (subtagValue && !targetUrl.includes('ascsubtag=')) {
-            const sep = targetUrl.includes('?') ? '&' : '?';
-            targetUrl = `${targetUrl}${sep}ascsubtag=${subtagValue}`;
-        }
-    }
-
+    const hasAsin = /^[A-Z0-9]{10}$/i.test(asin || '');
+    const targetMarket = hasAsin ? market : originMarket;
+    const targetUrl = hasAsin
+        ? `https://${targetMarket.domain}/dp/${asin}`
+        : fallbackAffiliateUrl || destinationUrl || `https://${originMarket.domain}`;
+    const tag = partnerTags?.get(targetMarket.code) || getAffiliateTagForMarketplace(targetMarket);
     return {
-        url: targetUrl,
-        countryCode: originMarket.code,
-        domain: originMarket.domain,
-        flag: originMarket.flag,
-        isLocalized: false,
+        url: withAmazonTracking(targetUrl, tag, userId, linkId),
+        countryCode: targetMarket.code,
+        domain: targetMarket.domain,
+        flag: targetMarket.flag,
+        isLocalized: targetMarket.code !== originMarket.code,
     };
 }

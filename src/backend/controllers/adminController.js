@@ -1,6 +1,8 @@
 import bcrypt from 'bcryptjs';
+import { randomUUID } from 'node:crypto';
 import { AmazonReportError, saveAmazonReport } from '../services/amazonReportImport.js';
-import { query } from '../db/index.js';
+import { assignPartnerTrackingId, parseTrackingAssignment, PartnerTrackingError } from '../services/partnerTrackingIds.js';
+import { query, withTransaction } from '../db/index.js';
 import { realtimeHub } from '../utils/realtime.js';
 import { refreshMarketplacesFromDb, parseAmazonUrl, detectMarketplace, getAffiliateTagForMarketplace } from '../utils/amazon.js';
 export async function getAdminOverview(req, res) {
@@ -436,7 +438,7 @@ export async function importAmazonOrders(req, res) {
  */
 export async function createUserByAdmin(req, res) {
     try {
-        const { name, email, password, commissionRate, status, phone } = req.body;
+        const { name, email, password, commissionRate, status, phone, countryCode, trackingId } = req.body;
         if (!name || !name.trim()) {
             return res.status(400).json({ success: false, error: 'Full name is required' });
         }
@@ -447,6 +449,7 @@ export async function createUserByAdmin(req, res) {
             return res.status(400).json({ success: false, error: 'Password is required and must be at least 6 characters' });
         }
 
+        const assignment = parseTrackingAssignment(countryCode, trackingId);
         const cleanEmail = email.trim().toLowerCase();
         // Check for existing account
         const existing = await query('SELECT id FROM users WHERE LOWER(email) = $1', [cleanEmail]);
@@ -455,33 +458,32 @@ export async function createUserByAdmin(req, res) {
         }
 
         const passwordHash = await bcrypt.hash(password, 10);
-        const userId = `usr_${Date.now()}`;
+        const userId = `usr_${randomUUID()}`;
         const baseSlug = name.trim().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20) || 'partner';
-        let storeSlug = baseSlug;
-        let counter = 1;
-        while (true) {
-            const slugCheck = await query('SELECT id FROM users WHERE store_slug = $1', [storeSlug]);
-            if (slugCheck.rows.length === 0) break;
-            storeSlug = `${baseSlug}${counter}`;
-            counter++;
-        }
-
         const userStatus = status === 'pending' ? 'pending' : 'active';
         const parsedCommission = commissionRate !== undefined && !isNaN(parseFloat(commissionRate))
             ? (parseFloat(commissionRate) > 1 ? parseFloat(commissionRate) / 100 : parseFloat(commissionRate))
             : 0.70;
 
-        const result = await query(`
-            INSERT INTO users (
-                id, name, email, password_hash, phone, role, status, commission_rate,
-                currently_owed, lifetime_earnings, total_paid_out, store_slug, is_page_live,
-                created_at, updated_at
-            ) VALUES ($1, $2, $3, $4, $5, 'partner', $6, $7, 0, 0, 0, $8, true, NOW(), NOW())
-            RETURNING id, name, email, phone, role, status, commission_rate, currently_owed,
-                      lifetime_earnings, total_paid_out, store_slug, is_page_live, created_at
-        `, [userId, name.trim(), cleanEmail, passwordHash, phone || '', userStatus, parsedCommission, storeSlug]);
-
-        const newUser = result.rows[0];
+        const newUser = await withTransaction(async client => {
+            // A conflicting storefront slug can belong to another partner with the same name.
+            for (let suffix = 0; ; suffix++) {
+                const storeSlug = suffix ? `${baseSlug}${suffix}` : baseSlug;
+                const { rows } = await client.query(`
+                    INSERT INTO users (
+                        id, name, email, password_hash, phone, role, status, commission_rate,
+                        currently_owed, lifetime_earnings, total_paid_out, store_slug, is_page_live, created_at, updated_at
+                    ) VALUES ($1, $2, $3, $4, $5, 'partner', $6, $7, 0, 0, 0, $8, true, NOW(), NOW())
+                    ON CONFLICT (store_slug) DO NOTHING
+                    RETURNING id, name, email, phone, role, status, commission_rate, currently_owed,
+                              lifetime_earnings, total_paid_out, store_slug, is_page_live, created_at
+                `, [userId, name.trim(), cleanEmail, passwordHash, phone || '', userStatus, parsedCommission, storeSlug]);
+                if (rows.length) {
+                    await assignPartnerTrackingId(client, userId, assignment);
+                    return rows[0];
+                }
+            }
+        });
 
         return res.status(201).json({
             success: true,
@@ -505,6 +507,12 @@ export async function createUserByAdmin(req, res) {
             }
         });
     } catch (err) {
+        if (err instanceof PartnerTrackingError) {
+            return res.status(err.status).json({ success: false, error: err.message });
+        }
+        if (err.code === '23505' && err.constraint === 'users_email_key') {
+            return res.status(400).json({ success: false, error: 'An account with this email address already exists' });
+        }
         console.error('createUserByAdmin error:', err);
         return res.status(500).json({ success: false, error: err.message });
     }
@@ -591,12 +599,10 @@ export async function createAdminAmazonTag(req, res) {
             parsedMatch = [nakedDomain];
         }
 
-        // If marked primary, unset other primaries
-        if (isPrimary) {
-            await query('UPDATE amazon_tags SET is_primary = false WHERE is_primary = true');
-        }
-
         const result = await query(`
+            WITH previous_primary AS (
+                UPDATE amazon_tags SET is_primary = false WHERE $12::boolean AND is_primary
+            )
             INSERT INTO amazon_tags (
                 country_code, country_name, flag, domain, match_domains,
                 tag, currency_symbol, currency_code, default_price,
@@ -643,6 +649,9 @@ export async function createAdminAmazonTag(req, res) {
         });
     } catch (err) {
         console.error('createAdminAmazonTag error:', err);
+        if (err.constraint === 'amazon_tracking_id_ownership') {
+            return res.status(409).json({ success: false, error: err.message });
+        }
         if (err.message && err.message.includes('unique constraint')) {
             return res.status(400).json({
                 success: false,
@@ -705,11 +714,10 @@ export async function updateAdminAmazonTag(req, res) {
             }
         }
 
-        if (updatedPrimary && !current.is_primary) {
-            await query('UPDATE amazon_tags SET is_primary = false WHERE id != $1', [id]);
-        }
-
         const updateResult = await query(`
+            WITH previous_primary AS (
+                UPDATE amazon_tags SET is_primary = false WHERE $11::boolean AND is_primary AND id <> $12
+            )
             UPDATE amazon_tags SET
                 country_name = $1,
                 flag = $2,
@@ -765,6 +773,9 @@ export async function updateAdminAmazonTag(req, res) {
         });
     } catch (err) {
         console.error('updateAdminAmazonTag error:', err);
+        if (err.constraint === 'amazon_tracking_id_ownership') {
+            return res.status(409).json({ success: false, error: err.message });
+        }
         return res.status(500).json({ success: false, error: err.message });
     }
 }

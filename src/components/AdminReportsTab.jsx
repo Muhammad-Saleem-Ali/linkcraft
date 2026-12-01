@@ -3,7 +3,7 @@ import React, { useState } from 'react';
 import { Download, Calendar, Globe, TrendingUp, Upload } from 'lucide-react';
 import ImportAmazonCsvModal from './ImportAmazonCsvModal';
 
-export default function AdminReportsTab({ reports, reportsFailed, users = [], showToast, onRefresh }) {
+export default function AdminReportsTab({ reports, reportsFailed, showToast, onRefresh }) {
     const [isImportModalOpen, setIsImportModalOpen] = useState(false);
 
     const refreshError = reportsFailed && (
@@ -326,7 +326,6 @@ export default function AdminReportsTab({ reports, reportsFailed, users = [], sh
         onClose={() => setIsImportModalOpen(false)}
         onRefresh={onRefresh}
         showToast={showToast}
-        users={users}
       />
     </div>);
 }

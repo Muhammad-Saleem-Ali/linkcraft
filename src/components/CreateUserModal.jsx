@@ -1,44 +1,29 @@
 'use client';
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X, User, Mail, Lock, Eye, EyeOff, Percent, CheckCircle2, AlertCircle, Sparkles } from 'lucide-react';
 
-export default function CreateUserModal({ isOpen, onClose, onCreateUser, showToast }) {
+export default function CreateUserModal({ isOpen, marketplaces = [], onClose, onCreateUser, showToast }) {
     const [name, setName] = useState('');
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
+    const [trackingId, setTrackingId] = useState('');
+    const [chosenCountry, setChosenCountry] = useState('');
     const [commissionRate, setCommissionRate] = useState(70);
     const [status, setStatus] = useState('active');
     const [showPassword, setShowPassword] = useState(false);
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [error, setError] = useState(null);
-    const [mounted, setMounted] = useState(false);
-
-    useEffect(() => {
-        setMounted(true);
-    }, []);
-
-    const resetForm = () => {
-        setName('');
-        setEmail('');
-        setPassword('');
-        setCommissionRate(70);
-        setStatus('active');
-        setShowPassword(false);
-        setError(null);
-    };
+    const activeMarkets = marketplaces.filter(market => market.isActive);
+    const marketplace = chosenCountry
+        ? activeMarkets.find(market => market.countryCode === chosenCountry)
+        : activeMarkets.find(market => market.isPrimary) || activeMarkets[0];
+    const cleanTrackingId = trackingId.trim().toLowerCase();
+    const submitDisabled = isSubmitting || !marketplace || !cleanTrackingId;
 
     const handleClose = () => {
-        resetForm();
-        onClose();
+        if (!isSubmitting) onClose();
     };
-
-    // Reset whenever modal opens
-    useEffect(() => {
-        if (isOpen) {
-            resetForm();
-        }
-    }, [isOpen]);
 
     const handleGeneratePassword = () => {
         const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%';
@@ -52,6 +37,7 @@ export default function CreateUserModal({ isOpen, onClose, onCreateUser, showToa
 
     const handleSubmit = async (e) => {
         e.preventDefault();
+        if (isSubmitting) return;
         setError(null);
 
         if (!name.trim()) {
@@ -66,6 +52,10 @@ export default function CreateUserModal({ isOpen, onClose, onCreateUser, showToa
             setError('Password must be at least 6 characters long');
             return;
         }
+        if (!marketplace || !cleanTrackingId) {
+            setError('Select a marketplace and enter the Amazon tracking ID assigned to this partner.');
+            return;
+        }
 
         setIsSubmitting(true);
         try {
@@ -73,11 +63,13 @@ export default function CreateUserModal({ isOpen, onClose, onCreateUser, showToa
                 name: name.trim(),
                 email: email.trim().toLowerCase(),
                 password,
+                trackingId: cleanTrackingId,
+                countryCode: marketplace.countryCode,
                 commissionRate: Number(commissionRate) / 100,
                 status,
             });
             showToast?.(`Partner ${name.trim()} created successfully!`);
-            handleClose();
+            onClose();
         } catch (err) {
             setError(err.message || 'Failed to create user account');
         } finally {
@@ -85,7 +77,7 @@ export default function CreateUserModal({ isOpen, onClose, onCreateUser, showToa
         }
     };
 
-    if (!mounted || !isOpen) return null;
+    if (!isOpen || typeof document === 'undefined') return null;
 
     const modalContent = (
         <div
@@ -146,6 +138,8 @@ export default function CreateUserModal({ isOpen, onClose, onCreateUser, showToa
                     <button
                         type="button"
                         onClick={handleClose}
+                        aria-label="Close account form"
+                        disabled={isSubmitting}
                         style={{
                             background: 'none',
                             border: 'none',
@@ -162,6 +156,7 @@ export default function CreateUserModal({ isOpen, onClose, onCreateUser, showToa
                 {/* Error Banner */}
                 {error && (
                     <div
+                        role="alert"
                         style={{
                             display: 'flex',
                             alignItems: 'center',
@@ -295,6 +290,36 @@ export default function CreateUserModal({ isOpen, onClose, onCreateUser, showToa
                         </span>
                     </div>
 
+                    <label className="input-group">
+                        <span style={{ fontSize: '0.8125rem', fontWeight: 700, color: '#334155' }}>
+                            Amazon marketplace <span style={{ color: '#EF4444' }}>*</span>
+                        </span>
+                        <select className="input-field" required value={marketplace?.countryCode || ''}
+                            disabled={isSubmitting || !activeMarkets.length}
+                            onChange={e => setChosenCountry(e.target.value)}>
+                            {!marketplace && <option value="">Select an active marketplace</option>}
+                            {activeMarkets.map(market => (
+                                <option key={market.countryCode} value={market.countryCode}>
+                                    {market.countryName} ({market.domain})
+                                </option>
+                            ))}
+                        </select>
+                    </label>
+                    <label className="input-group">
+                        <span style={{ fontSize: '0.8125rem', fontWeight: 700, color: '#334155' }}>
+                            Amazon tracking ID <span style={{ color: '#EF4444' }}>*</span>
+                        </span>
+                        <input name="trackingId" className="input-field" type="text" required maxLength={100}
+                            value={trackingId} onChange={e => setTrackingId(e.target.value)}
+                            disabled={isSubmitting} autoCapitalize="none" spellCheck={false}
+                            placeholder="e.g. sarahshop-20" aria-describedby="new-partner-tracking-help" />
+                    </label>
+                    <span id="new-partner-tracking-help" style={{ fontSize: '0.75rem', color: '#64748B', marginTop: '-0.75rem' }}>
+                        {activeMarkets.length
+                            ? 'Use a tracking ID created in Amazon Associates exclusively for this partner.'
+                            : 'Activate a marketplace in Amazon Tags before creating a partner.'}
+                    </span>
+
                     {/* Split Row: Commission Rate & Status */}
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
                         <div>
@@ -364,7 +389,7 @@ export default function CreateUserModal({ isOpen, onClose, onCreateUser, showToa
                         </button>
                         <button
                             type="submit"
-                            disabled={isSubmitting}
+                            disabled={submitDisabled}
                             className="btn-teal"
                             style={{
                                 flex: 2,
@@ -376,7 +401,8 @@ export default function CreateUserModal({ isOpen, onClose, onCreateUser, showToa
                                 alignItems: 'center',
                                 justifyContent: 'center',
                                 gap: '0.5rem',
-                                cursor: isSubmitting ? 'not-allowed' : 'pointer',
+                                cursor: submitDisabled ? 'not-allowed' : 'pointer',
+                                opacity: submitDisabled ? 0.65 : 1,
                             }}
                         >
                             {isSubmitting ? (

@@ -1,641 +1,203 @@
 'use client';
-import React, { useState, useEffect } from 'react';
-import { X, Upload, FileText, CheckCircle2, RefreshCw, Users } from 'lucide-react';
+
+import { useRef, useState } from 'react';
+import { CheckCircle2, FileText, Upload, X } from 'lucide-react';
 import { authFetch } from '@/utils/auth';
-import { amazonPartnerShare, parseAmazonCsv } from '@/utils/amazonCsv';
+import { parseAmazonCsv } from '@/utils/amazonCsv';
 
-const KEEP_UNASSIGNED = '__unassigned__';
-const EMPTY_USERS = [];
+const formatAmount = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const cellStyle = { padding: '0.65rem', verticalAlign: 'top', borderBottom: '1px solid #E2E8F0' };
+const amountCellStyle = { ...cellStyle, textAlign: 'right', whiteSpace: 'nowrap' };
 
-export default function ImportAmazonCsvModal({ isOpen, onClose, onRefresh, showToast, users: propUsers = EMPTY_USERS }) {
-    const [rawText, setRawText] = useState('');
+export default function ImportAmazonCsvModal({ isOpen, onClose, onRefresh, showToast }) {
+    const [month, setMonth] = useState(() => new Date().toLocaleString('en-US', { month: 'short', year: 'numeric' }));
+    const [pasteOpen, setPasteOpen] = useState(false);
+    const [pastedText, setPastedText] = useState('');
     const [fileName, setFileName] = useState('');
-    const [parsedData, setParsedData] = useState(null);
-    const [month, setMonth] = useState(new Date().toLocaleString('en-US', { month: 'short', year: 'numeric' }));
-    const [isSubmitting, setIsSubmitting] = useState(false);
-    const [importResult, setImportResult] = useState(null);
-    const [importError, setImportError] = useState('');
-    const [showPasteArea, setShowPasteArea] = useState(false);
-    const [fetchedPartners, setFetchedPartners] = useState([]);
-    const [fallbackUserId, setFallbackUserId] = useState('');
-    const partners = (propUsers.length ? propUsers : fetchedPartners).filter(p => p.role !== 'admin');
-
-    useEffect(() => {
-        if (!isOpen || propUsers.length) return;
-        authFetch('/api/admin/users')
-            .then(res => res.json())
-            .then(data => {
-                if (data.success && Array.isArray(data.users)) {
-                    setFetchedPartners(data.users);
-                }
-            })
-            .catch(() => {});
-    }, [isOpen, propUsers]);
+    const [result, setResult] = useState(null);
+    const [error, setError] = useState('');
+    const [retry, setRetry] = useState(null);
+    const [busy, setBusy] = useState(false);
+    const inFlight = useRef(false);
 
     if (!isOpen) return null;
 
-    const autoMatchPartners = (orders) => {
-        return orders.map(ord => {
-            if (ord.reportType === 'tracking-summary') return ord;
-            const rawTag = (ord.ascsubtag || ord.subtag || '').trim();
-            const candidateId = rawTag.includes('__') ? rawTag.split('__')[0] : rawTag;
-            let matched = null;
-            if (candidateId) {
-                const lower = candidateId.toLowerCase();
-                matched = partners.find(
-                    p =>
-                        p.id.toLowerCase() === lower ||
-                        (p.storeSlug && p.storeSlug.toLowerCase() === lower) ||
-                        (p.email && p.email.toLowerCase() === lower) ||
-                        (p.name && p.name.toLowerCase() === lower)
-                );
-            }
-            return {
-                ...ord,
-                assignedUserId: matched ? matched.id : '',
-            };
-        });
-    };
-
-    const parseReport = (content) => {
-        const { orders, detectedMonth } = parseAmazonCsv(content);
-        if (detectedMonth) setMonth(detectedMonth);
-        setFallbackUserId('');
-        setParsedData(autoMatchPartners(orders));
-        setImportError(orders.length ? '' : 'Could not read any order rows. Check the CSV headers.');
-    };
-
-    const handleFileUpload = (e) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-
-        setFileName(file.name);
-        setParsedData(null);
-        setImportError('');
-        const reader = new FileReader();
-        reader.onload = (event) => {
-            const content = event.target.result;
-            setRawText(content);
-            parseReport(content);
-        };
-        reader.onerror = () => setImportError('Could not read this file. Select the CSV again.');
-        reader.readAsText(file);
-    };
-
-    const handleRowPartnerChange = (rowIdx, partnerId) => {
-        setParsedData(prev => prev.map((item, idx) => (idx === rowIdx ? { ...item, assignedUserId: partnerId } : item)));
-    };
-
-    const isTrackingSummary = parsedData?.[0]?.reportType === 'tracking-summary';
-    const missingRecipientCount = isTrackingSummary && !fallbackUserId
-        ? parsedData.filter(row => !row.assignedUserId).length : 0;
-    const selectedRecipient = (row) => row.assignedUserId || fallbackUserId;
-    const saveDisabled = isSubmitting || Boolean(missingRecipientCount) || !month.trim();
-
-    const handleProcessImport = async () => {
-        if (!parsedData?.length || saveDisabled) return;
-
-        setIsSubmitting(true);
-        setImportError('');
+    async function importReport(source, reportingMonth, name = '') {
+        if (inFlight.current || !reportingMonth.trim()) return;
+        inFlight.current = true;
+        setBusy(true);
+        setFileName(name);
+        setRetry(null);
+        setError('');
+        let request;
         try {
-            const orders = isTrackingSummary ? parsedData.map(row => {
-                const recipient = selectedRecipient(row);
-                return { ...row, assignedUserId: recipient === KEEP_UNASSIGNED ? '' : recipient };
-            }) : parsedData;
-            const res = await authFetch('/api/admin/reports', {
+            const sourceCsv = typeof source === 'string' ? source : await source.text();
+            const { orders, detectedMonth } = parseAmazonCsv(sourceCsv);
+            if (!orders.length) {
+                setError('Could not read any Amazon report rows. Check the column headings and select the file again.');
+                return;
+            }
+            request = { sourceCsv, month: detectedMonth || reportingMonth.trim() };
+            const response = await authFetch('/api/admin/reports', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    orders,
-                    sourceCsv: rawText,
-                    month: month.trim(),
-                    fallbackUserId: isTrackingSummary ? undefined : fallbackUserId || undefined,
-                }),
+                body: JSON.stringify(request),
             });
-
-            const data = await res.json();
-            if (data.success) {
-                setImportResult(data);
-                showToast(data.message || 'Amazon report processed.');
-                if (onRefresh) onRefresh();
-            } else {
-                setImportError(data.error || 'Could not save the report.');
+            const data = await response.json();
+            if (!response.ok || !data.success) {
+                setRetry(request);
+                setError(data.error || 'The report could not be imported.');
+                return;
             }
+            setResult(data);
+            showToast('Amazon report processed.');
+            onRefresh?.();
         } catch {
-            setImportError('Connection lost while saving. Retry the same CSV and reporting period to check the result.');
+            setRetry(request || null);
+            setError(request ? 'The import response could not be read. Retry to check the result.' : 'Could not read the file. Select it again.');
         } finally {
-            setIsSubmitting(false);
+            inFlight.current = false;
+            setBusy(false);
         }
-    };
+    }
 
-    const handleReset = () => {
-        setRawText('');
+    function close() {
+        if (inFlight.current) return;
+        setResult(null);
+        setError('');
+        setRetry(null);
+        setPastedText('');
+        setPasteOpen(false);
         setFileName('');
-        setParsedData(null);
-        setImportResult(null);
-        setImportError('');
-        setShowPasteArea(false);
-        setFallbackUserId('');
-    };
-
-    const handleClose = () => {
-        if (isSubmitting) return;
-        handleReset();
         onClose();
-    };
+    }
 
-    const partnersById = new Map(partners.map(p => [p.id, p]));
-    const partnerShare = (row) => {
-        const partner = partnersById.get(selectedRecipient(row));
-        return partner ? amazonPartnerShare(row.commission, partner.commissionRate) : 0;
-    };
-    const projectedPartnerShare = parsedData?.reduce((sum, row) => sum + partnerShare(row), 0) ?? 0;
-    const totalCommissionSum = parsedData ? parsedData.reduce((acc, o) => acc + (o.commission || 0), 0) : 0;
-    const resultRows = importResult ? (importResult.orders || importResult.results || []) : [];
-    // Show earnings first while preserving the CSV order used to identify a retried import.
-    const previewRows = (isTrackingSummary ? parsedData : parsedData?.slice(0, 20) || [])
-        .map((order, sourceIndex) => ({ order, sourceIndex }));
-    if (isTrackingSummary) previewRows.sort((a, b) => Math.abs(b.order.commission) - Math.abs(a.order.commission));
+    const uploadDisabled = busy || !month.trim();
+    const rows = result?.orders || [];
+    const unassigned = rows.reduce((sum, row) => sum + (row.status === 'attributed' ? 0 : row.rawCommission), 0);
 
     return (
-        <div
-            style={{
-                position: 'fixed',
-                inset: 0,
-                backgroundColor: 'rgba(15, 23, 42, 0.72)',
-                backdropFilter: 'blur(6px)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                zIndex: 99999,
-                padding: '1rem',
-            }}
-            onClick={handleClose}
-        >
-            <div
-                className="ilearner-card animate-fade-in"
-                style={{
-                    width: '100%',
-                    maxWidth: '760px',
-                    maxHeight: '90vh',
-                    overflowY: 'auto',
-                    backgroundColor: '#FFFFFF',
-                    borderRadius: '20px',
-                    padding: '2rem',
-                    position: 'relative',
-                    boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
-                }}
-                onClick={(e) => e.stopPropagation()}
-            >
-                {/* Close Button */}
-                <button
-                    onClick={handleClose}
-                    style={{
-                        position: 'absolute',
-                        right: '1.25rem',
-                        top: '1.25rem',
-                        background: 'transparent',
-                        border: 'none',
-                        color: '#64748B',
-                        cursor: 'pointer',
-                        padding: '0.25rem',
-                        borderRadius: '6px',
-                    }}
-                >
-                    <X size={20} />
-                </button>
+        <div onClick={close} style={{
+            position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.72)', backdropFilter: 'blur(6px)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 99999, padding: '1rem',
+        }}>
+            <div role="dialog" aria-modal="true" aria-labelledby="amazon-import-title"
+                className="ilearner-card animate-fade-in" onClick={e => e.stopPropagation()}
+                style={{ width: '100%', maxWidth: '760px', maxHeight: '90vh', overflowY: 'auto', padding: 'clamp(1rem, 4vw, 2rem)' }}>
+                <header style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1.25rem' }}>
+                    {result ? <CheckCircle2 size={24} color="#059669" /> : <Upload size={24} color="#059669" />}
+                    <h3 id="amazon-import-title" style={{ flex: 1, margin: 0, fontSize: '1.25rem' }}>
+                        {result ? 'Amazon report imported' : 'Import Amazon earnings'}
+                    </h3>
+                    <button type="button" aria-label="Close import" disabled={busy} onClick={close}
+                        style={{ padding: '0.3rem', border: 0, background: 'transparent', color: '#64748B', cursor: 'pointer' }}>
+                        <X size={20} />
+                    </button>
+                </header>
 
-                {/* Header */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.875rem', marginBottom: '1.25rem' }}>
-                    <div
-                        style={{
-                            width: '44px',
-                            height: '44px',
-                            borderRadius: '12px',
-                            backgroundColor: '#ECFDF5',
-                            border: '1px solid #A7F3D0',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                        }}
-                    >
-                        <Upload size={22} color="#059669" />
-                    </div>
-                    <div>
-                        <h3 style={{ fontSize: '1.25rem', fontWeight: 800, color: '#0F172A', margin: 0 }}>
-                            Import Amazon Earnings CSV
-                        </h3>
-                        <p style={{ fontSize: '0.8125rem', color: '#64748B', margin: '0.2rem 0 0' }}>
-                            Upload reports from Amazon Associates Central to update platform reports & credit partner commissions
+                {result ? (
+                    <div style={{ display: 'grid', gap: '1rem' }}>
+                        <p style={{ margin: 0, overflowWrap: 'anywhere' }}>
+                            <strong>{result.month}</strong>{fileName && ` · ${fileName}`}
                         </p>
-                    </div>
-                </div>
-
-                {!importResult ? (
-                    <div>
-                        {/* Month Selector */}
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem', backgroundColor: '#F8FAFC', padding: '0.75rem 1rem', borderRadius: '10px', border: '1px solid #E2E8F0' }}>
-                            <span style={{ fontSize: '0.8125rem', fontWeight: 600, color: '#475569' }}>
-                                Reporting Period:
-                            </span>
-                            <input
-                                type="text"
-                                aria-label="Reporting period"
-                                value={month}
-                                onChange={(e) => setMonth(e.target.value)}
-                                placeholder="e.g. Dec 2026"
-                                style={{
-                                    padding: '0.35rem 0.75rem',
-                                    borderRadius: '6px',
-                                    border: '1px solid #CBD5E1',
-                                    fontSize: '0.8125rem',
-                                    fontWeight: 700,
-                                    color: '#0F172A',
-                                    width: '140px',
-                                    textAlign: 'center',
-                                }}
-                            />
-                        </div>
-
-                        {/* File Upload Drop Zone */}
-                        <div
-                            style={{
-                                border: '2px dashed #CBD5E1',
-                                borderRadius: '16px',
-                                padding: '1.75rem 1.5rem',
-                                textAlign: 'center',
-                                backgroundColor: '#F8FAFC',
-                                marginBottom: '1rem',
-                                cursor: 'pointer',
-                            }}
-                            onClick={() => document.getElementById('amazon-csv-input')?.click()}
-                        >
-                            <input
-                                id="amazon-csv-input"
-                                type="file"
-                                accept=".csv,.tsv,.txt"
-                                onChange={handleFileUpload}
-                                style={{ display: 'none' }}
-                            />
-                            <div style={{ width: '48px', height: '48px', borderRadius: '50%', backgroundColor: '#EEF2FF', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 0.75rem' }}>
-                                <FileText size={24} color="#6366F1" />
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(135px, 1fr))', gap: '0.75rem' }}>
+                            <div className="ilearner-card" style={{ padding: '0.875rem' }}>
+                                <span className="input-label">Rows with a partner</span>
+                                <div><strong>{result.attributedCount} of {rows.length}</strong></div>
                             </div>
-                            <h4 style={{ fontSize: '0.9375rem', fontWeight: 700, color: '#0F172A', margin: '0 0 0.25rem' }}>
-                                {fileName ? `Selected: ${fileName}` : 'Click to upload Amazon Associates CSV'}
-                            </h4>
-                            <p style={{ fontSize: '0.7813rem', color: '#64748B', margin: 0 }}>
-                                Supports Amazon Tracking ID Summary, Consolidated Summary, and Earnings Report CSV/TSV files
+                            <div className="ilearner-card" style={{ padding: '0.875rem' }}>
+                                <span className="input-label">New partner credit</span>
+                                <div style={{ color: '#047857' }}><strong>{formatAmount.format(result.totalCommissionImported)}</strong></div>
+                            </div>
+                            <div className="ilearner-card" style={{ padding: '0.875rem' }}>
+                                <span className="input-label">Unassigned earnings</span>
+                                <div style={{ color: '#92400E' }}><strong>{formatAmount.format(unassigned)}</strong></div>
+                            </div>
+                        </div>
+                        {result.duplicateCount > 0 && (
+                            <p role="status" style={{ margin: 0, fontSize: '0.875rem' }}>
+                                {result.duplicateCount} {result.duplicateCount === 1 ? 'row was' : 'rows were'} already recorded for this period.
                             </p>
-                        </div>
-
-                        {/* Toggle Paste text */}
-                        <div style={{ textAlign: 'right', marginBottom: '1rem' }}>
-                            <button
-                                type="button"
-                                onClick={() => setShowPasteArea(!showPasteArea)}
-                                style={{
-                                    background: 'transparent',
-                                    border: 'none',
-                                    color: '#06B6D4',
-                                    fontSize: '0.8125rem',
-                                    fontWeight: 700,
-                                    cursor: 'pointer',
-                                    textDecoration: 'underline',
-                                }}
-                            >
-                                {showPasteArea ? 'Hide manual paste box' : 'Or paste CSV text manually'}
-                            </button>
-                        </div>
-
-                        {showPasteArea && (
-                            <div style={{ marginBottom: '1rem' }}>
-                                <textarea
-                                    rows={5}
-                                    value={rawText}
-                                    onChange={(e) => {
-                                        setRawText(e.target.value);
-                                        setFileName('');
-                                        setParsedData(null);
-                                        setImportError('');
-                                    }}
-                                    placeholder="Paste raw CSV or Tab-separated text here from Amazon..."
-                                    style={{
-                                        width: '100%',
-                                        padding: '0.75rem',
-                                        borderRadius: '10px',
-                                        border: '1px solid #CBD5E1',
-                                        fontFamily: 'monospace',
-                                        fontSize: '0.75rem',
-                                        boxSizing: 'border-box',
-                                    }}
-                                />
-                                <button
-                                    type="button"
-                                    onClick={() => parseReport(rawText)}
-                                    style={{
-                                        marginTop: '0.5rem',
-                                        padding: '0.45rem 1rem',
-                                        borderRadius: '8px',
-                                        backgroundColor: '#0F172A',
-                                        color: '#FFFFFF',
-                                        border: 'none',
-                                        fontSize: '0.8125rem',
-                                        fontWeight: 700,
-                                        cursor: 'pointer',
-                                    }}
-                                >
-                                    Parse Pasted CSV
-                                </button>
-                            </div>
                         )}
-
-                        {importError && (
-                            <p role="alert" style={{ color: '#B91C1C', fontWeight: 600 }}>{importError}</p>
+                        {rows.some(row => row.status !== 'attributed' && row.trackingId && !row.ascsubtag) && (
+                            <p style={{ margin: 0, fontSize: '0.875rem', color: '#475569' }}>
+                                For future tracking ID summaries, add a dedicated Amazon-issued ID to each creator under Affiliates Management → Inspect → Amazon tracking IDs.
+                            </p>
                         )}
-
-                        {/* Preview of Parsed Orders */}
-                        {parsedData && parsedData.length > 0 && (
-                            <div style={{ marginTop: '1.25rem' }}>
-                                {isTrackingSummary && (
-                                    <p style={{ fontSize: '0.8125rem', color: '#475569' }}>
-                                        This report groups earnings by Amazon tracking ID. Confirm the reporting period and choose who should receive each row.
-                                        {' '}Use “Keep unassigned” when the partner is unknown.
-                                    </p>
-                                )}
-                                {/* Bulk Partner Assignment Bar for Store-Level CSVs */}
-                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1rem', padding: '0.875rem 1rem', borderRadius: '12px', backgroundColor: '#F0FDF4', border: '1px solid #BBF7D0' }}>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                        <Users size={16} color="#059669" />
-                                        <span style={{ fontSize: '0.8125rem', fontWeight: 700, color: '#14532D' }}>
-                                            {isTrackingSummary ? 'Default recipient for this report' : 'Default partner for unmatched rows'}
-                                        </span>
-                                    </div>
-                                    <select
-                                        aria-label="Default recipient"
-                                        value={fallbackUserId}
-                                        onChange={(e) => setFallbackUserId(e.target.value)}
-                                        style={{
-                                            padding: '0.4rem 0.75rem',
-                                            borderRadius: '8px',
-                                            border: '1px solid #86EFAC',
-                                            backgroundColor: '#FFFFFF',
-                                            color: '#0F172A',
-                                            fontSize: '0.8125rem',
-                                            fontWeight: 600,
-                                            minWidth: '240px',
-                                        }}
-                                    >
-                                        <option value="">{isTrackingSummary ? 'Choose for each row' : 'Platform reports only'}</option>
-                                        {isTrackingSummary && <option value={KEEP_UNASSIGNED}>Keep unassigned</option>}
-                                        {partners.map(p => (
-                                            <option key={p.id} value={p.id}>
-                                                {p.name} ({p.email}) — {Math.round((p.commissionRate ?? 0.7) * 100)}%
-                                            </option>
-                                        ))}
-                                    </select>
-                                </div>
-
-                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.75rem' }}>
-                                    <span style={{ fontSize: '0.875rem', fontWeight: 800, color: '#0F172A' }}>
-                                        Report rows ({parsedData.length})
-                                    </span>
-                                    <div style={{ display: 'flex', gap: '0.5rem' }}>
-                                        {isTrackingSummary && <span style={{ fontSize: '0.75rem', fontWeight: 700, backgroundColor: '#ECFDF5', color: '#059669', padding: '0.2rem 0.5rem', borderRadius: '6px' }}>
-                                            Partner share ${projectedPartnerShare.toFixed(2)}
-                                        </span>}
-                                        <span style={{ fontSize: '0.75rem', fontWeight: 700, backgroundColor: '#F1F5F9', color: '#475569', padding: '0.2rem 0.5rem', borderRadius: '6px' }}>
-                                            Amazon earnings ${totalCommissionSum.toFixed(2)}
-                                        </span>
-                                    </div>
-                                </div>
-
-                                <div style={{ maxHeight: '210px', overflowY: 'auto', border: '1px solid #E2E8F0', borderRadius: '10px' }}>
-                                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.75rem', textAlign: 'left' }}>
-                                        <thead>
-                                            <tr style={{ backgroundColor: '#F8FAFC', borderBottom: '1px solid #E2E8F0', color: '#64748B' }}>
-                                                {!isTrackingSummary && <th style={{ padding: '0.5rem 0.65rem' }}>Item / Store</th>}
-                                                <th style={{ padding: '0.5rem 0.65rem' }}>{isTrackingSummary ? 'Tracking ID' : 'Tag / Subtag'}</th>
-                                                <th style={{ padding: '0.5rem 0.65rem' }}>Credit To Partner</th>
-                                                <th style={{ padding: '0.5rem 0.65rem', textAlign: 'right' }}>Ordered</th>
-                                                <th style={{ padding: '0.5rem 0.65rem', textAlign: 'right' }}>Amazon earnings</th>
-                                                {isTrackingSummary && <th style={{ padding: '0.5rem 0.65rem', textAlign: 'right' }}>Partner share</th>}
+                        <div style={{ maxHeight: '42vh', overflow: 'auto' }}>
+                            <table style={{ borderCollapse: 'collapse', width: '100%', fontSize: '0.8125rem', textAlign: 'left' }}>
+                                <caption style={{ textAlign: 'left', paddingBottom: '0.5rem', color: '#64748B' }}>Amounts in the report currency</caption>
+                                <thead style={{ background: '#F8FAFC', color: '#475569' }}>
+                                    <tr>
+                                        <th style={cellStyle}>Reported identifier</th>
+                                        <th style={cellStyle}>Link creator</th>
+                                        <th style={amountCellStyle}>Amazon earnings</th>
+                                        <th style={amountCellStyle}>New credit</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {rows.map((row, index) => {
+                                        const identifiers = [...new Set([row.trackingId, row.ascsubtag, row.reportedLinkId, row.subtag].filter(Boolean))];
+                                        return (
+                                            <tr key={index}>
+                                                <td style={{ ...cellStyle, fontFamily: 'monospace', overflowWrap: 'anywhere' }}>
+                                                    {identifiers.length ? identifiers.map(id => <div key={id}>{id}</div>) : 'No identifier'}
+                                                </td>
+                                                <td style={cellStyle}>
+                                                    <strong>{row.status === 'attributed' ? row.partnerName : 'Unassigned'}</strong>
+                                                    {row.attributionReason && <div style={{ color: '#64748B' }}>{row.attributionReason}</div>}
+                                                    {row.alreadyRecorded && <div>Already recorded</div>}
+                                                </td>
+                                                <td style={amountCellStyle}>{formatAmount.format(row.rawCommission)}</td>
+                                                <td style={amountCellStyle}>{formatAmount.format(row.alreadyRecorded ? 0 : row.partnerEarned)}</td>
                                             </tr>
-                                        </thead>
-                                        <tbody>
-                                            {previewRows.map(({ order: ord, sourceIndex }) => (
-                                                <tr key={sourceIndex} style={{ borderBottom: '1px solid #F1F5F9' }}>
-                                                    {!isTrackingSummary && <td style={{ padding: '0.5rem 0.65rem', maxWidth: '170px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                                        <div style={{ fontWeight: 700, color: '#0F172A' }}>{ord.productName}</div>
-                                                        <div style={{ fontSize: '0.6875rem', color: '#64748B', fontFamily: 'monospace' }}>{ord.asin}</div>
-                                                    </td>}
-                                                    <td style={{ padding: '0.5rem 0.65rem', fontFamily: 'monospace', color: ord.ascsubtag?.includes('usr_') ? '#059669' : '#64748B', fontWeight: ord.ascsubtag?.includes('usr_') ? 700 : 500 }}>
-                                                        {ord.trackingId || ord.ascsubtag || '—'}
-                                                    </td>
-                                                    <td style={{ padding: '0.5rem 0.65rem' }}>
-                                                        <select
-                                                            aria-label={`Recipient for ${ord.trackingId || ord.productName}`}
-                                                            value={ord.assignedUserId || ''}
-                                                            onChange={(e) => handleRowPartnerChange(sourceIndex, e.target.value)}
-                                                            style={{
-                                                                padding: '0.25rem 0.4rem',
-                                                                borderRadius: '6px',
-                                                                border: '1px solid #CBD5E1',
-                                                                fontSize: '0.725rem',
-                                                                backgroundColor: '#FFFFFF',
-                                                                maxWidth: '150px',
-                                                            }}
-                                                        >
-                                                            <option value="">
-                                                                {fallbackUserId === KEEP_UNASSIGNED ? 'Default (unassigned)'
-                                                                    : fallbackUserId ? `Default (${partnersById.get(fallbackUserId)?.name || 'Partner'})`
-                                                                    : isTrackingSummary ? 'Choose recipient' : 'Automatic matching'}
-                                                            </option>
-                                                            {isTrackingSummary && <option value={KEEP_UNASSIGNED}>Keep unassigned</option>}
-                                                            {partners.map(p => (
-                                                                <option key={p.id} value={p.id}>{p.name}</option>
-                                                            ))}
-                                                        </select>
-                                                    </td>
-                                                    <td style={{ padding: '0.5rem 0.65rem', textAlign: 'right', color: '#475569', fontWeight: 600 }}>
-                                                        {ord.orderedCount}
-                                                    </td>
-                                                    <td style={{ padding: '0.5rem 0.65rem', textAlign: 'right', fontWeight: 700, color: '#0F172A' }}>
-                                                        ${ord.commission.toFixed(2)}
-                                                    </td>
-                                                    {isTrackingSummary && (
-                                                        <td style={{ padding: '0.5rem 0.65rem', textAlign: 'right' }}>
-                                                            {selectedRecipient(ord) ? `$${partnerShare(ord).toFixed(2)}` : '—'}
-                                                        </td>
-                                                    )}
-                                                </tr>
-                                            ))}
-                                        </tbody>
-                                    </table>
-                                </div>
-                                {!isTrackingSummary && parsedData.length > 20 && (
-                                    <span style={{ fontSize: '0.725rem', color: '#64748B', display: 'block', marginTop: '0.375rem' }}>
-                                        + {parsedData.length - 20} more rows detected
-                                    </span>
-                                )}
-                                {missingRecipientCount > 0 && (
-                                    <p role="status" style={{ fontSize: '0.8125rem', color: '#92400E' }}>
-                                        {missingRecipientCount} {missingRecipientCount === 1 ? 'row needs' : 'rows need'} a recipient choice.
-                                    </p>
-                                )}
-
-                                {/* Action Buttons */}
-                                <div style={{ display: 'flex', gap: '0.75rem', marginTop: '1.25rem' }}>
-                                    <button
-                                        type="button"
-                                        onClick={handleReset}
-                                        style={{
-                                            flex: 1,
-                                            padding: '0.75rem',
-                                            borderRadius: '10px',
-                                            backgroundColor: '#F1F5F9',
-                                            border: '1px solid #CBD5E1',
-                                            fontWeight: 700,
-                                            fontSize: '0.875rem',
-                                            color: '#475569',
-                                            cursor: 'pointer',
-                                        }}
-                                    >
-                                        Clear
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={handleProcessImport}
-                                        disabled={saveDisabled}
-                                        style={{
-                                            flex: 2,
-                                            padding: '0.75rem',
-                                            borderRadius: '10px',
-                                            backgroundColor: '#059669',
-                                            color: '#FFFFFF',
-                                            border: 'none',
-                                            fontWeight: 700,
-                                            fontSize: '0.875rem',
-                                            cursor: saveDisabled ? 'not-allowed' : 'pointer',
-                                            opacity: saveDisabled ? 0.65 : 1,
-                                            display: 'flex',
-                                            alignItems: 'center',
-                                            justifyContent: 'center',
-                                            gap: '0.5rem',
-                                        }}
-                                    >
-                                        {isSubmitting ? (
-                                            <>
-                                                <RefreshCw size={16} className="animate-spin" />
-                                                <span>Processing Import...</span>
-                                            </>
-                                        ) : (
-                                            <>
-                                                <CheckCircle2 size={16} />
-                                                <span>Confirm & Save Commissions</span>
-                                            </>
-                                        )}
-                                    </button>
-                                </div>
-                            </div>
-                        )}
+                                        );
+                                    })}
+                                </tbody>
+                            </table>
+                        </div>
+                        <button type="button" className="btn btn-primary" onClick={close}>Done</button>
                     </div>
                 ) : (
-                    /* Success / Result View */
-                    <div style={{ textAlign: 'center', padding: '1rem 0' }}>
-                        <div style={{ width: '56px', height: '56px', borderRadius: '50%', backgroundColor: '#ECFDF5', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1rem' }}>
-                            <CheckCircle2 size={32} color="#059669" />
-                        </div>
-                        <h4 style={{ fontSize: '1.25rem', fontWeight: 800, color: '#0F172A', margin: '0 0 0.5rem' }}>
-                            Report processed
-                        </h4>
-                        <p style={{ fontSize: '0.875rem', color: '#64748B', maxWidth: '480px', margin: '0 auto 1.5rem' }}>
-                            {importResult.message}
-                        </p>
-                        {importResult.duplicateCount > 0 && (
-                            <p style={{ fontSize: '0.8125rem', color: '#475569' }}>
-                                {importResult.duplicateCount} {importResult.duplicateCount === 1 ? 'row was' : 'rows were'} already recorded for this period. Additional credit for those rows was $0.00.
+                    <div style={{ display: 'grid', gap: '1rem' }} aria-busy={busy}>
+                        <label className="input-group">
+                            <span className="input-label">Reporting month for undated reports</span>
+                            <input className="input-field" type="text" value={month} disabled={busy} placeholder="e.g. Dec 2026"
+                                onChange={e => { setMonth(e.target.value); setError(''); setRetry(null); }} />
+                        </label>
+                        <div style={{ padding: '1rem', border: '2px dashed #CBD5E1', borderRadius: '12px', background: '#F8FAFC' }}>
+                            <label className="input-group">
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', fontWeight: 700 }}>
+                                    <FileText size={18} color="#059669" /> Choose a CSV or TSV to import
+                                </span>
+                                <input type="file" accept=".csv,.tsv,.txt" disabled={uploadDisabled}
+                                    onChange={e => {
+                                        const file = e.target.files?.[0];
+                                        e.target.value = '';
+                                        if (file) importReport(file, month, file.name);
+                                    }} />
+                            </label>
+                            <p style={{ margin: '0.75rem 0 0', fontSize: '0.8125rem', color: '#475569' }}>
+                                Choosing a file imports it immediately. Matched link creators receive their share. Rows with no matching creator appear in admin reports as unassigned.
                             </p>
-                        )}
-
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.875rem', marginBottom: '1.5rem' }}>
-                            <div style={{ padding: '1rem', borderRadius: '12px', backgroundColor: '#F0FDF4', border: '1px solid #BBF7D0' }}>
-                                <span style={{ fontSize: '0.72rem', color: '#166534', fontWeight: 700, textTransform: 'uppercase' }}>
-                                    Partner-Attributed
-                                </span>
-                                <div style={{ fontSize: '1.625rem', fontWeight: 900, color: '#15803D' }}>
-                                    {importResult.attributedCount}
-                                </div>
-                            </div>
-                            <div style={{ padding: '1rem', borderRadius: '12px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0' }}>
-                                <span style={{ fontSize: '0.72rem', color: '#64748B', fontWeight: 700, textTransform: 'uppercase' }}>
-                                    Platform Reports
-                                </span>
-                                <div style={{ fontSize: '1.625rem', fontWeight: 900, color: '#475569' }}>
-                                    {importResult.unattributedCount}
-                                </div>
-                            </div>
-                            <div style={{ padding: '1rem', borderRadius: '12px', backgroundColor: '#ECFEFF', border: '1px solid #A5F3FC' }}>
-                                <span style={{ fontSize: '0.72rem', color: '#0891B2', fontWeight: 700, textTransform: 'uppercase' }}>
-                                    New partner credit
-                                </span>
-                                <div style={{ fontSize: '1.625rem', fontWeight: 900, color: '#0891B2' }}>
-                                    ${Number(importResult.totalCommissionImported || 0).toFixed(2)}
-                                </div>
-                            </div>
                         </div>
-
-                        {/* Attribution Breakdown List */}
-                        {resultRows.length > 0 && (
-                            <div style={{ textAlign: 'left', marginBottom: '1.5rem', maxHeight: '180px', overflowY: 'auto', border: '1px solid #E2E8F0', borderRadius: '10px' }}>
-                                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.75rem' }}>
-                                    <thead>
-                                        <tr style={{ backgroundColor: '#F8FAFC', borderBottom: '1px solid #E2E8F0', color: '#64748B' }}>
-                                            <th style={{ padding: '0.5rem 0.75rem' }}>Recipient / Source</th>
-                                            <th style={{ padding: '0.5rem 0.75rem' }}>Rate</th>
-                                            <th style={{ padding: '0.5rem 0.75rem' }}>Amazon Fee</th>
-                                            <th style={{ padding: '0.5rem 0.75rem' }}>New partner credit</th>
-                                            <th style={{ padding: '0.5rem 0.75rem', textAlign: 'right' }}>New Owed Balance</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        {resultRows.map((item, idx) => (
-                                            <tr key={idx} style={{ borderBottom: '1px solid #F1F5F9' }}>
-                                                <td style={{ padding: '0.5rem 0.75rem', fontWeight: 700 }}>
-                                                    {item.partnerName || 'Platform Report'}
-                                                    {item.alreadyRecorded && <div style={{ fontWeight: 400 }}>Already recorded</div>}
-                                                </td>
-                                                <td style={{ padding: '0.5rem 0.75rem' }}>{item.status === 'attributed' ? item.commissionRate : '—'}</td>
-                                                <td style={{ padding: '0.5rem 0.75rem' }}>${Number(item.rawCommission || 0).toFixed(2)}</td>
-                                                <td style={{ padding: '0.5rem 0.75rem', fontWeight: 700, color: '#059669' }}>
-                                                    ${Number(item.alreadyRecorded ? 0 : item.partnerEarned || 0).toFixed(2)}
-                                                </td>
-                                                <td style={{ padding: '0.5rem 0.75rem', textAlign: 'right', fontWeight: 700 }}>
-                                                    {item.status === 'attributed' ? `$${Number(item.newCurrentlyOwed || 0).toFixed(2)}` : '—'}
-                                                </td>
-                                            </tr>
-                                        ))}
-                                    </tbody>
-                                </table>
-                            </div>
+                        <button type="button" className="btn btn-secondary" disabled={busy} aria-expanded={pasteOpen}
+                            onClick={() => setPasteOpen(!pasteOpen)}>{pasteOpen ? 'Hide CSV text' : 'Paste CSV text'}</button>
+                        {pasteOpen && (
+                            <>
+                                <label className="input-group">
+                                    <span className="input-label">CSV text</span>
+                                    <textarea className="input-field" rows={5} value={pastedText} disabled={busy}
+                                        onChange={e => { setPastedText(e.target.value); setRetry(null); setError(''); }} />
+                                </label>
+                                <button type="button" className="btn btn-primary" disabled={uploadDisabled || !pastedText.trim()}
+                                    onClick={() => importReport(pastedText, month)}>Import pasted CSV</button>
+                            </>
                         )}
-
-                        <button
-                            type="button"
-                            onClick={handleClose}
-                            style={{
-                                width: '100%',
-                                padding: '0.85rem',
-                                borderRadius: '12px',
-                                backgroundColor: '#0F172A',
-                                color: '#FFFFFF',
-                                border: 'none',
-                                fontWeight: 700,
-                                fontSize: '0.9375rem',
-                                cursor: 'pointer',
-                            }}
-                        >
-                            Done & Refresh Platform Reports
-                        </button>
+                        {busy && <p role="status" style={{ margin: 0 }}>Importing {fileName || 'report'}…</p>}
+                        {error && <p role="alert" style={{ color: '#B91C1C', margin: 0 }}>{error}</p>}
+                        {retry && <button type="button" className="btn btn-secondary" disabled={busy}
+                            onClick={() => importReport(retry.sourceCsv, retry.month, fileName)}>Retry import for {retry.month}</button>}
                     </div>
                 )}
             </div>

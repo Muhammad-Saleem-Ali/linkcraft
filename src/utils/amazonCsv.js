@@ -5,6 +5,20 @@ export function amazonPartnerShare(earnings, rate) {
     return Math.sign(earnings) * Math.round(cents * percent / 100) / 100;
 }
 
+function amazonLinkParams(value) {
+    if (!value) return null;
+    try {
+        const url = new URL(value);
+        if (['http:', 'https:'].includes(url.protocol) &&
+            /(^|\.)amazon\.(?:com|[a-z]{2}|(?:co|com)\.[a-z]{2})$/i.test(url.hostname)) {
+            return url.searchParams;
+        }
+    } catch {
+        // A broken URL cannot identify a creator. Other columns in the row may still do so.
+    }
+    return null;
+}
+
 /**
  * Robust CSV / TSV Line Parser that handles commas, tabs, semicolons, and quotes
  */
@@ -74,15 +88,19 @@ export function parseAmazonCsv(text) {
         return -1;
     };
 
-    const subtagCol = findCol(['ascsubtag', 'subtag', 'tracking id / subtag', 'tracking id', 'tracking_id', 'tag']);
+    // Match identifier headers exactly so a store tracking ID and a link subtag can coexist.
+    const identifierHeaders = headers.map(h => h.replace(/[^a-z0-9]/g, ''));
+    const subtagCol = identifierHeaders.findIndex(h => ['ascsubtag', 'subtag', 'subid'].includes(h));
+    const trackingIdCol = identifierHeaders.findIndex(h => ['trackingid', 'tag', 'associatestag'].includes(h));
+    const combinedCol = identifierHeaders.indexOf('trackingidsubtag');
+    const linkIdCol = identifierHeaders.indexOf('linkid');
+    const linkUrlCol = identifierHeaders.findIndex(h => ['affiliateurl', 'linkurl', 'affiliatelinkurl'].includes(h));
     const asinCol = findCol(['asin', 'item id', 'product id']);
     const titleCol = findCol(
         ['product title', 'item name', 'product name', 'title', 'description', 'category', 'name'],
         ['ordered', 'shipped', 'returned', 'count', 'qty', 'quantity', 'price', 'tracking', 'file']
     );
-    const trackingIdCol = headers.findIndex(h => /^(?:tracking[\s_-]*id|tag)$/.test(h));
-    const isTrackingSummary = trackingIdCol !== -1 && asinCol === -1 && titleCol === -1 &&
-        !headers.some(h => h.includes('subtag'));
+    const hasAttributionColumn = [trackingIdCol, subtagCol, linkIdCol, combinedCol, linkUrlCol].some(col => col !== -1);
     const countExclusions = ['revenue', 'earnings', 'fee', 'date', 'price', 'rate', 'commission'];
     const orderedCol = findCol(['ordered items', 'items ordered', 'ordered', 'qty', 'quantity'], countExclusions);
     const shippedCol = findCol(['shipped items', 'items shipped', 'shipped'], countExclusions);
@@ -114,12 +132,17 @@ export function parseAmazonCsv(text) {
 
         // Skip total / summary rows
         const firstVal = (row[0] || '').toLowerCase();
-        if (firstVal === 'total' || firstVal.startsWith('total ') || firstVal.includes('summary')) continue;
+        if (firstVal === 'total' || firstVal === 'grand total' || firstVal.startsWith('total ') || firstVal === 'summary') continue;
 
-        const trackingId = isTrackingSummary ? (row[trackingIdCol] || '').trim() : '';
-        const subtag = !isTrackingSummary && subtagCol !== -1 ? (row[subtagCol] || '').trim() : '';
+        const combined = row[combinedCol] || '';
+        const combinedIsSubtag = combined.includes('__') || Boolean(row[trackingIdCol]);
+        const linkParams = amazonLinkParams(row[linkUrlCol]);
+        const trackingId = row[trackingIdCol] || (combinedIsSubtag ? '' : combined) || linkParams?.get('tag') || '';
+        const subtag = row[subtagCol] || (combinedIsSubtag ? combined : '') || linkParams?.get('ascsubtag') || '';
+        const linkId = row[linkIdCol] || '';
         const asin = asinCol !== -1 ? (row[asinCol] || '').trim() : '';
         const title = titleCol !== -1 ? (row[titleCol] || '').trim() : '';
+        const isTrackingSummary = hasAttributionColumn && !asin && (!title || headers[titleCol] === 'category');
         const orderedCount = orderedCol !== -1 ? Math.max(0, Math.round(cleanNumber(row[orderedCol]))) : (isTrackingSummary ? 0 : 1);
         const shippedCount = shippedCol !== -1 ? Math.max(0, Math.round(cleanNumber(row[shippedCol]))) : (isTrackingSummary ? 0 : orderedCount);
         const returnedCount = returnedCol !== -1 ? Math.max(0, Math.round(cleanNumber(row[returnedCol]))) : 0;
@@ -143,14 +166,16 @@ export function parseAmazonCsv(text) {
         const hasReportedUnits = (orderedCol !== -1 && orderedCount > 0) ||
             (shippedCol !== -1 && shippedCount > 0) || returnedCount > 0;
         const hasProductTitle = title && /^(product title|product name|item name)$/.test(headers[titleCol]);
-        if (trackingId || subtag || asin || hasProductTitle || commission !== 0 || revenue !== 0 || hasReportedUnits) {
+        if (trackingId || subtag || linkId || asin || hasProductTitle || commission !== 0 || revenue !== 0 || hasReportedUnits) {
             const displayAsin = asin || (isTrackingSummary ? '' : 'B0-AMAZON');
             const displayName = title || (isTrackingSummary || subtag
-                ? `Amazon Store Summary (${trackingId || subtag || 'Unspecified'})`
+                ? `Amazon Store Summary (${trackingId || subtag || linkId || 'Unspecified'})`
                 : `Amazon Item (${displayAsin})`);
 
             orders.push({
-                ...(isTrackingSummary && { reportType: 'tracking-summary', trackingId }),
+                ...(isTrackingSummary && { reportType: 'tracking-summary' }),
+                trackingId,
+                linkId,
                 asin: displayAsin,
                 productName: displayName,
                 ascsubtag: subtag,
@@ -162,7 +187,6 @@ export function parseAmazonCsv(text) {
                 commission,
                 country,
                 date: dateStr,
-                assignedUserId: '',
             });
         }
     }

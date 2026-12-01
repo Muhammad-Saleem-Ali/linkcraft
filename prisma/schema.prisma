@@ -34,8 +34,19 @@ model User {
   payouts          Payout[]
   linkedAccounts   LinkedAccount[]
   pairingCodes     PairingCode[]
+  amazonTrackingIds PartnerAmazonTrackingId[]
 
   @@map("users")
+}
+
+model PartnerAmazonTrackingId {
+  tag         String  @id
+  userId      String? @map("user_id")
+  countryCode String? @map("country_code")
+  active      Boolean @default(false)
+  user        User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@map("partner_amazon_tracking_ids")
 }
 
 model AffiliateLink {

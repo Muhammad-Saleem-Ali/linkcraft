@@ -1,6 +1,15 @@
 import { query } from '../db/index.js';
-import { resolveAmazonProduct, detectMarketplace, detectVisitorCountry, buildLocalizedAffiliateUrl } from '../utils/amazon.js';
+import { resolveAmazonProduct, detectMarketplace, detectVisitorCountry, buildLocalizedAffiliateUrl, withAmazonTracking } from '../utils/amazon.js';
 import { realtimeHub } from '../utils/realtime.js';
+
+async function getPartnerTrackingIds(userId) {
+    const { rows } = await query(
+        'SELECT country_code, tag FROM partner_amazon_tracking_ids WHERE user_id = $1 AND active',
+        [userId]
+    );
+    return new Map(rows.map(row => [row.country_code, row.tag]));
+}
+
 export async function getAllLinks(req, res) {
     try {
         const { username, country, search } = req.query;
@@ -84,7 +93,8 @@ export async function getLinkBySlug(req, res) {
         const result = await query(`SELECT l.*, u.name as partner_name, u.store_slug
        FROM affiliate_links l
        JOIN users u ON l.user_id = u.id
-       WHERE LOWER(l.short_slug) = LOWER($1) OR LOWER(l.asin) = LOWER($1)`, [slug]);
+       WHERE LOWER(l.short_slug) = LOWER($1) OR LOWER(l.asin) = LOWER($1)
+       ORDER BY (LOWER(l.short_slug) = LOWER($1)) DESC, l.created_at, l.id LIMIT 1`, [slug]);
         if (result.rows.length === 0) {
             return res.status(404).json({ success: false, error: 'Product link not found' });
         }
@@ -124,7 +134,11 @@ export async function createAffiliateLinkInternal(params) {
     if (!destinationUrl) {
         throw new Error('Destination URL is required');
     }
-    const productInfo = await resolveAmazonProduct(destinationUrl);
+    const rawAsin = String(destinationUrl).trim();
+    const source = country && /^[A-Z0-9]{10}$/i.test(rawAsin)
+        ? `https://${detectMarketplace(country).domain}/dp/${rawAsin}`
+        : destinationUrl;
+    const [productInfo, partnerTags] = await Promise.all([resolveAmazonProduct(source), getPartnerTrackingIds(userId)]);
     // Generate unique slug
     let rawSlug = customSlug || productInfo.asin.toLowerCase();
     rawSlug = rawSlug.replace(/[^a-z0-9-]/g, '-').slice(0, 30);
@@ -142,22 +156,11 @@ export async function createAffiliateLinkInternal(params) {
     }
     const linkId = `lnk-${Date.now()}`;
     const linkName = name || productInfo.title;
-    // Auto-detect country from provided link; if input was a raw 10-char ASIN, allow manual country selection
-    const isDirectAsin = /^[A-Z0-9]{10}$/i.test(String(destinationUrl).trim());
-    const finalCountry = (isDirectAsin && country) ? country : (productInfo.country || '🇺🇸');
+    const finalCountry = productInfo.country || '🇺🇸';
     const shortUrl = `/r/${slug}`;
     const showcaseUrl = `/p/${slug}`;
-    // Inject Amazon subtag tracking for independent partner attribution: ascsubtag=<userId>__<linkId>
-    let trackedAffiliateUrl = productInfo.affiliateUrl;
-    try {
-        const u = new URL(trackedAffiliateUrl);
-        u.searchParams.set('ascsubtag', `${userId}__${linkId}`);
-        trackedAffiliateUrl = u.toString();
-    }
-    catch {
-        const sep = trackedAffiliateUrl.includes('?') ? '&' : '?';
-        trackedAffiliateUrl = `${trackedAffiliateUrl}${sep}ascsubtag=${userId}__${linkId}`;
-    }
+    const trackingTag = partnerTags.get(productInfo.countryCode) || productInfo.associateTag;
+    const trackedAffiliateUrl = withAmazonTracking(productInfo.affiliateUrl, trackingTag, userId, linkId);
     const insertResult = await query(`INSERT INTO affiliate_links (
       id, user_id, name, destination_url, affiliate_url, short_slug,
       short_url, showcase_url, country, views, clicks, rating,
@@ -283,7 +286,7 @@ export async function handleRedirect(req, res) {
         const link = result.rows[0];
 
         // 1. Identify product origin marketplace from destination_url
-        const productMarket = detectMarketplace(link.destination_url || link.affiliate_url);
+        const productMarket = detectMarketplace(link.affiliate_url || link.destination_url);
 
         // 2. Detect visitor country: if real edge CDN geolocation exists, use it; otherwise preserve product origin market
         const visitorCountryCode = detectVisitorCountry(req, productMarket.code);
@@ -296,6 +299,7 @@ export async function handleRedirect(req, res) {
             countryCode: visitorCountryCode,
             userId: link.user_id,
             linkId: link.id,
+            partnerTags: await getPartnerTrackingIds(link.user_id),
         });
 
         // 3. Atomically increment views and clicks in PostgreSQL
