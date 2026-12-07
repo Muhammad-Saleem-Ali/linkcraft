@@ -1,23 +1,29 @@
 import { NextResponse } from 'next/server';
-import jwt from 'jsonwebtoken';
+import { authenticateToken, requireAdmin, requireAuth } from './middleware/auth.js';
 import { runMigrations } from './db/migrate.js';
 import { seedDatabase } from './db/seed.js';
 import { query as dbQuery } from './db/index.js';
 import { refreshMarketplacesFromDb } from './utils/amazon.js';
 
-let dbInitialized = false;
+// Production route bundles in the same process can share schema setup. Each
+// bundle still needs to populate its own in-memory marketplace catalog.
+const schemaSetup = process.env.NODE_ENV === 'production'
+    ? (globalThis.linkcraftSchemaSetup ??= {})
+    : {};
+let catalogReady;
 
-async function ensureDbInit() {
-    if (!dbInitialized && process.env.DATABASE_URL) {
-        try {
-            await runMigrations();
-            await seedDatabase();
-            await refreshMarketplacesFromDb(dbQuery);
-            dbInitialized = true;
-        } catch (err) {
-            console.warn('DB auto-initialization message:', err.message);
-        }
-    }
+function ensureDbInit() {
+    if (!process.env.DATABASE_URL || catalogReady) return catalogReady;
+
+    schemaSetup.ready ??= runMigrations().then(seedDatabase).catch(error => {
+        delete schemaSetup.ready;
+        throw error;
+    });
+    catalogReady = schemaSetup.ready.then(() => refreshMarketplacesFromDb(dbQuery, { throwOnError: true })).catch(error => {
+        catalogReady = undefined;
+        console.warn('DB auto-initialization message:', error.message);
+    });
+    return catalogReady;
 }
 
 export async function handleApi(request, controllerFn, options = {}) {
@@ -67,43 +73,6 @@ export async function handleApi(request, controllerFn, options = {}) {
         }
     }
 
-    // JWT verification
-    let user = undefined;
-    const authHeader = headersObj['authorization'];
-    const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.split(' ')[1] : null;
-    const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_jwt_key_ilearner_2026_xyz';
-    if (token) {
-        try {
-            user = jwt.verify(token, JWT_SECRET);
-        } catch {
-            user = undefined;
-        }
-    }
-
-    if (options.requireAuth && !user) {
-        return NextResponse.json({ success: false, error: 'Authentication token required' }, { status: 401 });
-    }
-
-    if (options.requireAdmin && (!user || user.role !== 'admin')) {
-        return NextResponse.json({ success: false, error: 'Admin access privileges required' }, { status: 403 });
-    }
-
-    // Instantly reject any suspended user on all authenticated API endpoints
-    if (user && user.id) {
-        try {
-            const userCheck = await dbQuery('SELECT status FROM users WHERE id = $1', [user.id]);
-            if (userCheck.rows.length === 0 || userCheck.rows[0].status === 'suspended') {
-                return NextResponse.json({
-                    success: false,
-                    error: 'Your affiliate account has been suspended by administration.',
-                    suspended: true,
-                }, { status: 403 });
-            }
-        } catch (e) {
-            console.error('User status verification error in handleApi:', e);
-        }
-    }
-
     const clientIp = headersObj['x-forwarded-for']?.split(',')[0]?.trim() || '127.0.0.1';
 
     const req = {
@@ -113,7 +82,6 @@ export async function handleApi(request, controllerFn, options = {}) {
         query,
         params,
         body,
-        user,
         ip: clientIp,
         socket: { remoteAddress: clientIp },
         get: (headerName) => headersObj[headerName.toLowerCase()],
@@ -161,7 +129,8 @@ export async function handleApi(request, controllerFn, options = {}) {
     };
 
     try {
-        const result = await controllerFn(req, res);
+        const authorize = options.requireAdmin ? requireAdmin : options.requireAuth ? requireAuth : authenticateToken;
+        const result = await authorize(req, res, () => controllerFn(req, res));
         return responseData || result;
     } catch (err) {
         console.error('API Error in handler:', err);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { amazonPartnerShare, parseAmazonCsv } from './amazonCsv.js';
+import { amazonPartnerShare, convertToPkr, parseAmazonCsv } from './amazonCsv.js';
 
 test('tracking summaries retain net earnings and leave the shared store tag separate from link IDs', () => {
     const { orders, detectedMonth } = parseAmazonCsv([
@@ -20,11 +20,16 @@ test('tracking summaries retain net earnings and leave the shared store tag sepa
     assert.deepEqual([other.orderedCount, other.shippedCount, other.returnedCount], [8, 11, 1]);
     assert.equal(other.revenue, 494.35);
     assert.equal(other.commission, 12.87);
+    assert.equal(other.clicks, 42);
+    assert.equal(other.returnedEarnings, 2.16);
+    assert.equal(other.returnedRevenue, 53.99);
     assert.equal(amazonPartnerShare(other.commission, 0.70), 9.01);
     assert.equal(amazonPartnerShare(other.commission, 0), 0);
     assert.deepEqual([store.orderedCount, store.shippedCount, store.returnedCount], [5, 0, 0]);
     assert.equal(store.revenue, 0);
     assert.equal(store.commission, 0);
+    assert.equal(store.returnedEarnings, null);
+    assert.equal(store.returnedRevenue, null);
 });
 
 test('item reports retain the partner subtag, ASIN, explicit zero counts and fee aliases', () => {
@@ -40,6 +45,26 @@ test('item reports retain the partner subtag, ASIN, explicit zero counts and fee
     assert.equal(row.orderedCount, 0);
     assert.equal(row.shippedCount, 0);
     assert.equal(row.commission, -2.16);
+    assert.equal(row.clicks, null);
+    assert.equal(row.returnedEarnings, null);
+});
+
+test('PKR conversion uses source cents and the supplied rate for sales, refunds and partner shares', () => {
+    const rate = 280.123456;
+    assert.equal(convertToPkr(800.8200000000002, rate), 224328.47);
+    assert.equal(convertToPkr(-2.4, rate), -672.30);
+    assert.equal(convertToPkr(amazonPartnerShare(26.72, 0.70), rate), 5238.31);
+    const [reported, missing] = parseAmazonCsv('Tracking ID,Clicks,Items Returned Earnings\na-20,0,0\nb-20,-,-').orders;
+    assert.equal(reported.clicks, 0);
+    assert.equal(reported.returnedEarnings, 0);
+    assert.equal(missing.clicks, null);
+    assert.equal(missing.returnedEarnings, null);
+});
+
+test('return-only columns are distinct from sales and net earnings, and overflow is rejected', () => {
+    const row = parseAmazonCsv('Tracking ID,Items Returned Revenue,Items Returned Earnings\ncreator-20,79.98,2.4').orders[0];
+    assert.deepEqual([row.revenue, row.commission, row.returnedRevenue, row.returnedEarnings], [0, 0, 79.98, 2.4]);
+    assert.throws(() => parseAmazonCsv('Tracking ID,Total Earnings\ncreator-20,' + '9'.repeat(310)), /too large/);
 });
 
 test('subtag aliases and explicit Link ID are preserved alongside the store tracking ID', () => {

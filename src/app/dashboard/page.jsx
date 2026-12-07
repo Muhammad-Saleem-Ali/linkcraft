@@ -7,14 +7,13 @@ import EarningsSection from '@/components/EarningsSection';
 import PayoutsSection from '@/components/PayoutsSection';
 import SettingsSection from '@/components/SettingsSection';
 import Toast from '@/components/Toast';
-import { getAuthToken, getCurrentUser, authFetch, logout } from '@/utils/auth';
+import { getAuthToken, getCurrentUser, fetchSessionUser, logout } from '@/utils/auth';
 import { ShieldCheck, ArrowRight } from 'lucide-react';
 
 export default function DashboardPage() {
     const router = useRouter();
     const [activeTab, setActiveTab] = useState('overview');
     const [toastMsg, setToastMsg] = useState(null);
-    const [mounted, setMounted] = useState(false);
     const [currentUser, setCurrentUser] = useState(null);
     const [isLoadingAuth, setIsLoadingAuth] = useState(true);
 
@@ -26,7 +25,7 @@ export default function DashboardPage() {
     };
 
     useEffect(() => {
-        setMounted(true);
+        let active = true;
         const token = getAuthToken();
         if (!token) {
             router.replace('/login');
@@ -34,55 +33,30 @@ export default function DashboardPage() {
         }
 
         const cachedUser = getCurrentUser();
-        if (cachedUser) {
-            if (cachedUser.status === 'suspended') {
-                logout('suspended');
-                return;
-            }
-            if (cachedUser.role === 'admin') {
-                router.replace('/admin');
-                return;
-            }
-            setCurrentUser(cachedUser);
-            setIsLoadingAuth(false);
+        if (cachedUser?.status === 'suspended') {
+            logout('suspended');
+            return;
         }
-
-        // Verify session live with backend
-        authFetch('/api/auth/me')
-            .then((res) => {
-                if (res.status === 401) {
-                    logout('expired');
-                    return null;
+        if (cachedUser?.role === 'admin') {
+            router.replace('/admin');
+            return;
+        }
+        fetchSessionUser()
+            .catch(() => null)
+            .then(verifiedUser => {
+                if (!active || token !== getAuthToken()) return;
+                const user = verifiedUser || cachedUser;
+                if (user?.role === 'admin') {
+                    router.replace('/admin');
+                    return;
                 }
-                if (res.status === 403) {
-                    logout('suspended');
-                    return null;
-                }
-                return res.json();
-            })
-            .then((data) => {
-                if (data && data.success && data.user) {
-                    if (data.user.status === 'suspended') {
-                        logout('suspended');
-                        return;
-                    }
-                    if (data.user.role === 'admin') {
-                        router.replace('/admin');
-                        return;
-                    }
-                    setCurrentUser(data.user);
-                    if (typeof window !== 'undefined') {
-                        localStorage.setItem('linkcraft_user', JSON.stringify(data.user));
-                    }
-                }
-            })
-            .catch(() => {})
-            .finally(() => {
+                setCurrentUser(user);
                 setIsLoadingAuth(false);
             });
+        return () => { active = false; };
     }, [router]);
 
-    if (!mounted || isLoadingAuth) {
+    if (isLoadingAuth || !currentUser) {
         return (
             <div style={{
                 minHeight: '100vh',
@@ -92,7 +66,7 @@ export default function DashboardPage() {
                 justifyContent: 'center',
                 backgroundColor: '#F7F8FC',
             }}>
-                <div style={{
+                {isLoadingAuth && <div style={{
                     width: '42px',
                     height: '42px',
                     border: '3px solid #6366F1',
@@ -100,10 +74,11 @@ export default function DashboardPage() {
                     borderRadius: '50%',
                     animation: 'spin 1s linear infinite',
                     marginBottom: '1rem',
-                }} />
+                }} />}
                 <p style={{ color: '#64748B', fontWeight: 600, fontSize: '0.9375rem' }}>
-                    Verifying secure access...
+                    {isLoadingAuth ? 'Verifying secure access…' : 'Could not load your account.'}
                 </p>
+                {!isLoadingAuth && <button className="btn-secondary" onClick={() => window.location.reload()}>Retry</button>}
             </div>
         );
     }
@@ -156,7 +131,7 @@ export default function DashboardPage() {
             )}
 
             {/* Top Header Navigation matching screenshots */}
-            <Header activeTab={activeTab} setActiveTab={setActiveTab} />
+            <Header user={currentUser} activeTab={activeTab} setActiveTab={setActiveTab} />
 
             {/* Main Container */}
             <main style={{ maxWidth: '980px', margin: '0 auto', padding: '1.5rem 1rem' }}>

@@ -2,24 +2,19 @@
 import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X, User, Mail, Lock, Eye, EyeOff, Percent, CheckCircle2, AlertCircle, Sparkles } from 'lucide-react';
+import TrackingIdFields, { readTrackingIds } from '@/components/TrackingIdFields';
 
 export default function CreateUserModal({ isOpen, marketplaces = [], onClose, onCreateUser, showToast }) {
     const [name, setName] = useState('');
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
-    const [trackingId, setTrackingId] = useState('');
-    const [chosenCountry, setChosenCountry] = useState('');
     const [commissionRate, setCommissionRate] = useState(70);
     const [status, setStatus] = useState('active');
     const [showPassword, setShowPassword] = useState(false);
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [error, setError] = useState(null);
     const activeMarkets = marketplaces.filter(market => market.isActive);
-    const marketplace = chosenCountry
-        ? activeMarkets.find(market => market.countryCode === chosenCountry)
-        : activeMarkets.find(market => market.isPrimary) || activeMarkets[0];
-    const cleanTrackingId = trackingId.trim().toLowerCase();
-    const submitDisabled = isSubmitting || !marketplace || !cleanTrackingId;
+    const submitDisabled = isSubmitting || !activeMarkets.length;
 
     const handleClose = () => {
         if (!isSubmitting) onClose();
@@ -52,8 +47,9 @@ export default function CreateUserModal({ isOpen, marketplaces = [], onClose, on
             setError('Password must be at least 6 characters long');
             return;
         }
-        if (!marketplace || !cleanTrackingId) {
-            setError('Select a marketplace and enter the Amazon tracking ID assigned to this partner.');
+        const trackingIds = readTrackingIds(e.currentTarget);
+        if (!trackingIds.length || trackingIds.some(id => !id.countryCode || !id.tag)) {
+            setError('Select a marketplace and enter a tracking ID for every row.');
             return;
         }
 
@@ -63,8 +59,7 @@ export default function CreateUserModal({ isOpen, marketplaces = [], onClose, on
                 name: name.trim(),
                 email: email.trim().toLowerCase(),
                 password,
-                trackingId: cleanTrackingId,
-                countryCode: marketplace.countryCode,
+                trackingIds,
                 commissionRate: Number(commissionRate) / 100,
                 status,
             });
@@ -290,33 +285,10 @@ export default function CreateUserModal({ isOpen, marketplaces = [], onClose, on
                         </span>
                     </div>
 
-                    <label className="input-group">
-                        <span style={{ fontSize: '0.8125rem', fontWeight: 700, color: '#334155' }}>
-                            Amazon marketplace <span style={{ color: '#EF4444' }}>*</span>
-                        </span>
-                        <select className="input-field" required value={marketplace?.countryCode || ''}
-                            disabled={isSubmitting || !activeMarkets.length}
-                            onChange={e => setChosenCountry(e.target.value)}>
-                            {!marketplace && <option value="">Select an active marketplace</option>}
-                            {activeMarkets.map(market => (
-                                <option key={market.countryCode} value={market.countryCode}>
-                                    {market.countryName} ({market.domain})
-                                </option>
-                            ))}
-                        </select>
-                    </label>
-                    <label className="input-group">
-                        <span style={{ fontSize: '0.8125rem', fontWeight: 700, color: '#334155' }}>
-                            Amazon tracking ID <span style={{ color: '#EF4444' }}>*</span>
-                        </span>
-                        <input name="trackingId" className="input-field" type="text" required maxLength={100}
-                            value={trackingId} onChange={e => setTrackingId(e.target.value)}
-                            disabled={isSubmitting} autoCapitalize="none" spellCheck={false}
-                            placeholder="e.g. sarahshop-20" aria-describedby="new-partner-tracking-help" />
-                    </label>
-                    <span id="new-partner-tracking-help" style={{ fontSize: '0.75rem', color: '#64748B', marginTop: '-0.75rem' }}>
+                    {activeMarkets.length > 0 && <TrackingIdFields marketplaces={activeMarkets} disabled={isSubmitting} />}
+                    <span style={{ fontSize: '0.8125rem', color: '#475569' }}>
                         {activeMarkets.length
-                            ? 'Use a tracking ID created in Amazon Associates exclusively for this partner.'
+                            ? 'Assign at least one Amazon Associates ID dedicated to this partner. You can add more marketplaces later.'
                             : 'Activate a marketplace in Amazon Tags before creating a partner.'}
                     </span>
 

@@ -113,13 +113,20 @@ export const MARKETPLACE_LIST = Object.values(MARKETPLACES).filter(
     (item, index, self) => index === self.findIndex((t) => t.code === item.code)
 );
 
-// Keep the built-in fallbacks reserved even when the admin changes a marketplace's tag.
-const builtInTrackingIds = MARKETPLACE_LIST.map(market => market.defaultTag);
+// Capture built-ins before the catalog is refreshed from the database.
+const builtInTrackingIds = Object.fromEntries(MARKETPLACE_LIST.map(market => [market.code, market.defaultTag]));
+export function regionalFallbackTags(code) {
+    const tags = [process.env[`AMAZON_TAG_${code === 'GB' ? 'UK' : code}`]];
+    if (code === 'GB') tags.push(process.env.AMAZON_TAG_GB);
+    if (code === 'US') tags.push(process.env.AMAZON_PARTNER_TAG);
+    tags.push(builtInTrackingIds[code]);
+    return [...new Set(tags.filter(Boolean).map(tag => tag.trim().toLowerCase()).filter(Boolean))];
+}
 export function configuredSharedTrackingIds() {
     const environmentTags = Object.entries(process.env)
         .filter(([key]) => key === 'AMAZON_PARTNER_TAG' || key.startsWith('AMAZON_TAG_'))
         .map(([, value]) => value);
-    return [...new Set([...builtInTrackingIds, ...environmentTags].map(tag => tag.trim().toLowerCase()).filter(Boolean))];
+    return [...new Set([...Object.values(builtInTrackingIds), ...environmentTags].map(tag => tag.trim().toLowerCase()).filter(Boolean))];
 }
 
 // Backward compatibility with REGIONAL_MARKETPLACES
@@ -128,7 +135,7 @@ export const REGIONAL_MARKETPLACES = MARKETPLACES;
 /**
  * Loads dynamic marketplaces and custom tags from PostgreSQL amazon_tags table
  */
-export async function refreshMarketplacesFromDb(queryFn) {
+export async function refreshMarketplacesFromDb(queryFn, { throwOnError = false } = {}) {
     if (!queryFn) return MARKETPLACE_LIST;
     try {
         const res = await queryFn('SELECT * FROM amazon_tags WHERE is_active = true ORDER BY is_primary DESC, country_name ASC');
@@ -174,6 +181,7 @@ export async function refreshMarketplacesFromDb(queryFn) {
         }
     } catch (err) {
         // Table may not exist yet during initial boot
+        if (throwOnError) throw err;
     }
     return MARKETPLACE_LIST;
 }
@@ -181,24 +189,23 @@ export async function refreshMarketplacesFromDb(queryFn) {
 /**
  * Detect which Amazon marketplace a given URL, domain, or country string belongs to
  */
-export function detectMarketplace(input) {
+export function detectMarketplace(input, marketplaces = MARKETPLACE_LIST) {
     if (!input) return MARKETPLACES.US;
     const clean = String(input).trim().toLowerCase();
 
     // 1. Direct 2-letter country code match (e.g. 'US', 'GB', 'CA', 'DE')
-    const upperInput = clean.toUpperCase();
-    if (MARKETPLACES[upperInput]) {
-        return MARKETPLACES[upperInput];
-    }
+    const code = clean === 'uk' ? 'GB' : clean.toUpperCase();
+    const matchByCode = marketplaces.find(market => market.code === code);
+    if (matchByCode) return matchByCode;
 
     // 2. Flag emoji match (e.g. '🇬🇧', '🇨🇦', '🇩🇪')
-    const matchByFlag = MARKETPLACE_LIST.find((m) => clean.includes(m.flag));
+    const matchByFlag = marketplaces.find((m) => m.flag && clean.includes(m.flag));
     if (matchByFlag) {
         return matchByFlag;
     }
 
     // 3. Domain match from URL (multi-part TLDs checked first to avoid false '.com' matches)
-    const prioritizedMarketplaces = [...MARKETPLACE_LIST].sort((a, b) => {
+    const prioritizedMarketplaces = [...marketplaces].sort((a, b) => {
         // Compound domains like .co.uk or .com.au checked before simple .com
         if (a.domain.includes('.com') && !a.domain.match(/\.com\.[a-z]+/i)) return 1;
         if (b.domain.includes('.com') && !b.domain.match(/\.com\.[a-z]+/i)) return -1;
@@ -337,7 +344,7 @@ export function extractAsin(url) {
  * Parse an Amazon URL and extract title, marketplace domain, clean affiliate URL, and CDN image
  * Automatically checks where the link is from and generates the affiliate link according to that country.
  */
-export function parseAmazonUrl(url, tagOverride) {
+export function parseAmazonUrl(url, associateTag = null) {
     const cleanUrl = (url || '').trim();
 
     // 1. Detect which marketplace / country this URL belongs to
@@ -345,7 +352,6 @@ export function parseAmazonUrl(url, tagOverride) {
     const domain = market.domain;
     const country = market.flag;
     const countryCode = market.code;
-    const associateTag = tagOverride || getAffiliateTagForMarketplace(market);
 
     // 2. Extract genuine ASIN
     const asin = extractAsin(cleanUrl);
@@ -353,15 +359,13 @@ export function parseAmazonUrl(url, tagOverride) {
     // 3. Build authentic affiliate destination URL for that country
     let affiliateUrl;
     if (asin) {
-        affiliateUrl = `https://${domain}/dp/${asin}?tag=${associateTag}`;
+        affiliateUrl = withAmazonTracking(`https://${domain}/dp/${asin}`, associateTag);
     } else {
         try {
             const u = new URL(cleanUrl.startsWith('http') ? cleanUrl : `https://${cleanUrl}`);
-            u.searchParams.set('tag', associateTag);
-            affiliateUrl = u.toString();
+            affiliateUrl = withAmazonTracking(u.toString(), associateTag);
         } catch {
-            const sep = cleanUrl.includes('?') ? '&' : '?';
-            affiliateUrl = `${cleanUrl}${sep}tag=${associateTag}`;
+            affiliateUrl = withAmazonTracking(cleanUrl, associateTag);
         }
     }
 
@@ -426,7 +430,9 @@ export function parseAmazonUrl(url, tagOverride) {
  */
 export async function resolveAmazonProduct(url, tagOverride) {
     const unshortened = await unshortenUrl(url);
-    const fallback = parseAmazonUrl(unshortened, tagOverride);
+    const tag = typeof tagOverride === 'function' ? await tagOverride(detectMarketplace(unshortened)) : tagOverride;
+    const fallback = parseAmazonUrl(unshortened, tag);
+    if (!fallback.associateTag) return fallback;
 
     // 1. Try Amazon Creators API (OAuth2)
     if (isCreatorsApiConfigured() && fallback.asin && !fallback.asin.startsWith('amz-')) {
@@ -442,7 +448,7 @@ export async function resolveAmazonProduct(url, tagOverride) {
                     countryName: fallback.countryName,
                     currencySymbol: fallback.currencySymbol,
                     imageUrl: liveProduct.imageUrl || fallback.imageUrl,
-                    affiliateUrl: liveProduct.affiliateUrl || fallback.affiliateUrl,
+                    affiliateUrl: withAmazonTracking(liveProduct.affiliateUrl || fallback.affiliateUrl, fallback.associateTag),
                 };
             }
         } catch (err) {
@@ -464,7 +470,7 @@ export async function resolveAmazonProduct(url, tagOverride) {
                     countryName: fallback.countryName,
                     currencySymbol: fallback.currencySymbol,
                     imageUrl: liveProduct.imageUrl || fallback.imageUrl,
-                    affiliateUrl: liveProduct.affiliateUrl || fallback.affiliateUrl,
+                    affiliateUrl: withAmazonTracking(liveProduct.affiliateUrl || fallback.affiliateUrl, fallback.associateTag),
                     source: 'pa-api',
                 };
             }
@@ -514,18 +520,16 @@ export function withAmazonTracking(url, tag, userId, linkId) {
     const queryIndex = base.indexOf('?');
     const path = queryIndex < 0 ? base : base.slice(0, queryIndex);
     const params = new URLSearchParams(queryIndex < 0 ? '' : base.slice(queryIndex + 1));
-    params.set('tag', tag);
-    if (userId && linkId) params.set('ascsubtag', `${userId}__${linkId}`);
-    return `${path}?${params}${hash}`;
+    if (tag) params.set('tag', tag);
+    else params.delete('tag');
+    if (tag && userId && linkId) params.set('ascsubtag', `${userId}__${linkId}`);
+    else params.delete('ascsubtag');
+    const query = params.toString();
+    return `${path}${query ? '?' + query : ''}${hash}`;
 }
 
-/**
- * Build a localized Amazon affiliate URL for the visitor's country:
- * - Directs to the product's origin Amazon marketplace (amazon.com, amazon.co.uk, amazon.ca, amazon.de, etc.)
- * - Applies authentic regional affiliate tag (e.g. AMAZON_TAG_UK / hk80c-21 for UK, hk80c-20 for US)
- * - Injects ascsubtag=<userId>__<linkId> for partner attribution
- */
-export function buildLocalizedAffiliateUrl({ asin, destinationUrl, fallbackAffiliateUrl, countryCode, userId, linkId, partnerTags }) {
+// Pick the Amazon destination first; the caller resolves ownership for that exact country.
+export function getLocalizedDestination({ asin, destinationUrl, fallbackAffiliateUrl, countryCode }) {
     // 1. Identify product origin marketplace from destinationUrl or stored affiliate URL
     // The resolved URL includes the actual marketplace for shortened links and raw ASINs.
     const originMarket = detectMarketplace(fallbackAffiliateUrl || destinationUrl);
@@ -538,12 +542,17 @@ export function buildLocalizedAffiliateUrl({ asin, destinationUrl, fallbackAffil
     const targetUrl = hasAsin
         ? `https://${targetMarket.domain}/dp/${asin}`
         : fallbackAffiliateUrl || destinationUrl || `https://${originMarket.domain}`;
-    const tag = partnerTags?.get(targetMarket.code) || getAffiliateTagForMarketplace(targetMarket);
     return {
-        url: withAmazonTracking(targetUrl, tag, userId, linkId),
+        url: targetUrl,
         countryCode: targetMarket.code,
         domain: targetMarket.domain,
         flag: targetMarket.flag,
         isLocalized: targetMarket.code !== originMarket.code,
     };
+}
+
+export function buildLocalizedAffiliateUrl(options) {
+    const destination = getLocalizedDestination(options);
+    const tag = options.partnerTags?.get(destination.countryCode);
+    return { ...destination, url: withAmazonTracking(destination.url, tag, options.userId, options.linkId) };
 }

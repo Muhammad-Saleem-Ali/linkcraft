@@ -41,6 +41,7 @@ export async function authFetch(url, options = {}) {
         headers,
     });
 
+    if (token !== getAuthToken()) return res;
     if (res.status === 401) {
         logout('expired');
     } else if (res.status === 403) {
@@ -56,6 +57,27 @@ export async function authFetch(url, options = {}) {
     }
 
     return res;
+}
+
+let sessionRequest;
+export async function fetchSessionUser() {
+    const token = getAuthToken();
+    if (!token) return null;
+    if (sessionRequest?.token === token) return sessionRequest.promise;
+
+    const request = authFetch('/api/auth/me', { cache: 'no-store' }).then(async response => {
+        if (!response.ok) return null;
+        const data = await response.json();
+        if (!data.success || !data.user || token !== getAuthToken()) return null;
+        localStorage.setItem('linkcraft_user', JSON.stringify(data.user));
+        return data.user;
+    });
+    sessionRequest = { token, promise: request };
+    try {
+        return await request;
+    } finally {
+        if (sessionRequest?.promise === request) sessionRequest = undefined;
+    }
 }
 export function logout(reason = null) {
     if (typeof window !== 'undefined') {

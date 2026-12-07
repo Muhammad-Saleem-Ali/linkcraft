@@ -3,11 +3,10 @@ import React, { useState, useRef, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Globe, Bell, ChevronDown, Link as LinkIcon, Plus, LayoutDashboard, LogOut, ShieldCheck } from 'lucide-react';
-import { getCurrentUser, logout, authFetch } from '@/utils/auth';
-export default function Header({ activeTab, setActiveTab }) {
+import { logout } from '@/utils/auth';
+export default function Header({ activeTab, setActiveTab, user }) {
     const router = useRouter();
     const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
-    const [user, setUser] = useState(null);
     const dropdownRef = useRef(null);
     const tabs = [
         { id: 'overview', label: 'Overview' },
@@ -15,29 +14,6 @@ export default function Header({ activeTab, setActiveTab }) {
         { id: 'payouts', label: 'Payouts' },
         { id: 'profile', label: 'Profile' },
     ];
-    // Load user session on mount
-    useEffect(() => {
-        const local = getCurrentUser();
-        if (local) setUser(local);
-        authFetch('/api/auth/me')
-            .then(res => {
-                if (res.status === 403) {
-                    logout('suspended');
-                    return null;
-                }
-                return res.json();
-            })
-            .then(data => {
-                if (data?.success && data?.user) {
-                    if (data.user.status === 'suspended') {
-                        logout('suspended');
-                        return;
-                    }
-                    setUser(data.user);
-                }
-            })
-            .catch(() => {});
-    }, []);
     // Close dropdown on outside click
     useEffect(() => {
         const handleClickOutside = (event) => {

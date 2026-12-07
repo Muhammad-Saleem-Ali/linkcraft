@@ -1,4 +1,6 @@
 import { query } from '../db/index.js';
+import { formatPkr } from '../../utils/currency.js';
+import { getPartnerPerformance } from './partnerPerformance.js';
 import { createAffiliateLinkInternal } from '../controllers/linksController.js';
 /**
  * Normalizes phone number into international digits without leading '+' or symbols
@@ -152,7 +154,7 @@ export async function processIncomingWhatsAppMessage(incoming) {
     // 2. Check if user typed STATS or BALANCE
     if (/^(STATS|BALANCE|EARNINGS)$/i.test(trimmed)) {
         // Find partner linked to this phone
-        const partnerQuery = await query(`SELECT u.* FROM linked_accounts l
+        const partnerQuery = await query(`SELECT u.id, u.name, u.store_slug, u.commission_rate FROM linked_accounts l
        JOIN users u ON l.user_id = u.id
        WHERE REPLACE(REPLACE(l.phone_or_lid, '+', ''), ' ', '') = $1
          AND l.status = 'active'
@@ -165,24 +167,18 @@ export async function processIncomingWhatsAppMessage(incoming) {
             return reply;
         }
         const user = partnerQuery.rows[0];
-        // Get aggregated link statistics
-        const statsQuery = await query(`SELECT
-        COUNT(*)::int as total_links,
-        COALESCE(SUM(views), 0)::int as total_views,
-        COALESCE(SUM(clicks), 0)::int as total_clicks
-       FROM affiliate_links
-       WHERE user_id = $1 AND status != 'revoked'`, [user.id]);
-        const stats = statsQuery.rows[0];
+        const stats = await getPartnerPerformance(user.id);
+        const earnings = value => stats.conversionPending ? 'Awaiting PKR conversion' : formatPkr(value);
         const commissionPercent = (parseFloat(user.commission_rate || '0.70') * 100).toFixed(0);
         const reply = `📊 *LinkCraft Performance Summary*\n\n` +
             `👤 *Partner:* ${user.name}\n` +
             `🏪 *Storefront:* ${frontendUrl}/u/${user.store_slug || user.id}\n\n` +
-            `💵 *Currently Owed:* Rs. ${parseFloat(user.currently_owed || '0').toLocaleString()}\n` +
-            `🏆 *Lifetime Earnings:* Rs. ${parseFloat(user.lifetime_earnings || '0').toLocaleString()}\n` +
-            `💳 *Total Paid Out:* Rs. ${parseFloat(user.total_paid_out || '0').toLocaleString()}\n\n` +
-            `🔗 *Active Links:* ${stats.total_links}\n` +
-            `👀 *Total Views:* ${stats.total_views}\n` +
-            `🖱️ *Total Clicks:* ${stats.total_clicks}\n` +
+            `💵 *Currently Owed:* ${earnings(stats.currentlyOwed)}\n` +
+            `🏆 *Lifetime Earnings:* ${earnings(stats.lifetimeEarnings)}\n` +
+            `💳 *Total Paid Out:* ${formatPkr(stats.totalPaidOut)}\n\n` +
+            `🔗 *Active Links:* ${stats.links}\n` +
+            `👀 *Total Views:* ${stats.views}\n` +
+            `🖱️ *${stats.clicksSource === 'amazon' ? 'Amazon-reported clicks' : 'Total Clicks'}:* ${stats.clicks ?? 'Unreported'}\n` +
             `📈 *Commission Split:* ${commissionPercent}%\n\n` +
             `🚀 Open dashboard: ${frontendUrl}/dashboard`;
         await sendWhatsAppMessage(cleanPhone, reply);

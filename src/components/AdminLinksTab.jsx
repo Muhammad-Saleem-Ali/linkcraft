@@ -194,7 +194,7 @@ export default function AdminLinksTab({ links, showToast }) {
                         <span>Showcase</span>
                       </Link>
 
-                      <a href={link.affiliateUrl || link.destinationUrl} target="_blank" rel="noreferrer" style={{
+                      <a href={`/r/${encodeURIComponent(link.shortSlug)}`} target="_blank" rel="noreferrer" style={{
                 padding: '0.3125rem 0.625rem',
                 borderRadius: '8px',
                 backgroundColor: '#F1F5F9',

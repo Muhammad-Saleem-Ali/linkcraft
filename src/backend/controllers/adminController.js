@@ -1,10 +1,16 @@
 import bcrypt from 'bcryptjs';
 import { randomUUID } from 'node:crypto';
-import { AmazonReportError, saveAmazonReport } from '../services/amazonReportImport.js';
-import { assignPartnerTrackingId, parseTrackingAssignment, PartnerTrackingError } from '../services/partnerTrackingIds.js';
+import { AmazonReportError, getReportExchangeQuote, saveAmazonReport } from '../services/amazonReportImport.js';
+import { assignPartnerTrackingIds, parseTrackingAssignments, PartnerTrackingError } from '../services/partnerTrackingIds.js';
+import { partnerAwaitingConversion, unconvertedReport } from '../services/partnerPerformance.js';
 import { query, withTransaction } from '../db/index.js';
-import { realtimeHub } from '../utils/realtime.js';
-import { refreshMarketplacesFromDb, parseAmazonUrl, detectMarketplace, getAffiliateTagForMarketplace } from '../utils/amazon.js';
+import { formatPkr } from '../../utils/currency.js';
+import { refreshMarketplacesFromDb, parseAmazonUrl, detectMarketplace } from '../utils/amazon.js';
+import { getLinkTrackingTag, refreshStoredAffiliateUrls } from '../services/linkTracking.js';
+
+const partnerClicks = `COALESCE(NULLIF(SUM(l.clicks), 0),
+    (SELECT SUM(e.reported_clicks) FROM earnings_reports e WHERE e.user_id = u.id), 0)::int`;
+
 export async function getAdminOverview(req, res) {
     try {
         // 1. User metrics
@@ -14,6 +20,7 @@ export async function getAdminOverview(req, res) {
         COUNT(CASE WHEN status = 'active' THEN 1 END)::int as active_users,
         COUNT(CASE WHEN status = 'pending' THEN 1 END)::int as pending_users,
         COUNT(CASE WHEN status = 'suspended' THEN 1 END)::int as suspended_users,
+        EXISTS (SELECT 1 FROM earnings_reports e WHERE e.user_id IS NOT NULL AND ${unconvertedReport}) AS conversion_pending,
         COALESCE(SUM(currently_owed), 0)::numeric as total_currently_owed,
         COALESCE(SUM(lifetime_earnings), 0)::numeric as total_lifetime_earnings,
         COALESCE(SUM(total_paid_out), 0)::numeric as total_paid_out
@@ -21,11 +28,18 @@ export async function getAdminOverview(req, res) {
     `);
         // 2. Links metrics
         const linkStats = await query(`
-      SELECT
-        COUNT(*)::int as total_links,
-        COALESCE(SUM(views), 0)::int as total_views,
-        COALESCE(SUM(clicks), 0)::int as total_clicks
-      FROM affiliate_links
+      WITH local AS (
+        SELECT user_id, COUNT(*) AS links, SUM(views) AS views, SUM(clicks) AS clicks
+        FROM affiliate_links GROUP BY user_id
+      ), amazon AS (
+        SELECT user_id, SUM(reported_clicks) AS clicks FROM earnings_reports
+        WHERE user_id IS NOT NULL GROUP BY user_id
+      )
+      SELECT COALESCE(SUM(local.links), 0)::int AS total_links,
+        COALESCE(SUM(local.views), 0)::int AS total_views,
+        COALESCE(SUM(local.clicks), 0)::int AS local_clicks,
+        COALESCE(SUM(COALESCE(NULLIF(local.clicks, 0), amazon.clicks)), 0)::int AS total_clicks
+      FROM local FULL JOIN amazon USING (user_id)
     `);
         // 3. Payouts metrics
         const payoutStats = await query(`
@@ -38,9 +52,9 @@ export async function getAdminOverview(req, res) {
         const topPartners = await query(`
       SELECT
         u.id, u.name, u.email, u.status, u.commission_rate,
-        u.currently_owed, u.lifetime_earnings,
+        u.currently_owed, u.lifetime_earnings, ${partnerAwaitingConversion} AS conversion_pending,
         COUNT(l.id)::int as links_count,
-        COALESCE(SUM(l.clicks), 0)::int as clicks_count
+        ${partnerClicks} as clicks_count
       FROM users u
       LEFT JOIN affiliate_links l ON u.id = l.user_id AND l.status != 'revoked'
       WHERE u.role != 'admin'
@@ -52,7 +66,7 @@ export async function getAdminOverview(req, res) {
         const l = linkStats.rows[0];
         const p = payoutStats.rows[0];
         const conversionRate = l.total_views > 0
-            ? ((l.total_clicks / l.total_views) * 100).toFixed(1) + '%'
+            ? ((l.local_clicks / l.total_views) * 100).toFixed(1) + '%'
             : '0.0%';
         return res.json({
             success: true,
@@ -65,8 +79,9 @@ export async function getAdminOverview(req, res) {
                 totalViews: l.total_views,
                 totalClicks: l.total_clicks,
                 conversionRate,
-                totalCurrentlyOwed: parseFloat(u.total_currently_owed),
-                totalLifetimeEarnings: parseFloat(u.total_lifetime_earnings),
+                totalCurrentlyOwed: u.conversion_pending ? null : Number(u.total_currently_owed),
+                totalLifetimeEarnings: u.conversion_pending ? null : Number(u.total_lifetime_earnings),
+                conversionPending: u.conversion_pending,
                 totalPaidOut: parseFloat(u.total_paid_out),
                 pendingPayoutsCount: p.pending_payouts_count,
                 pendingPayoutsAmount: parseFloat(p.pending_payouts_amount),
@@ -78,8 +93,8 @@ export async function getAdminOverview(req, res) {
                 email: r.email,
                 status: r.status,
                 commissionRate: parseFloat(r.commission_rate),
-                currentlyOwed: parseFloat(r.currently_owed),
-                lifetimeEarnings: parseFloat(r.lifetime_earnings),
+                currentlyOwed: r.conversion_pending ? null : Number(r.currently_owed),
+                lifetimeEarnings: r.conversion_pending ? null : Number(r.lifetime_earnings),
                 linksCount: r.links_count,
                 clicksCount: r.clicks_count,
             })),
@@ -98,9 +113,9 @@ export async function getAllUsers(req, res) {
         u.id, u.name, u.email, u.phone, u.role, u.status,
         u.commission_rate, u.currently_owed, u.lifetime_earnings, u.total_paid_out,
         u.bank_name, u.account_title, u.iban, u.store_slug, u.is_page_live,
-        u.created_at,
+        u.created_at, ${partnerAwaitingConversion} AS conversion_pending,
         COUNT(l.id)::int as links_count,
-        COALESCE(SUM(l.clicks), 0)::int as clicks_count
+        ${partnerClicks} as clicks_count
       FROM users u
       LEFT JOIN affiliate_links l ON u.id = l.user_id AND l.status != 'revoked'
       WHERE u.role != 'admin'
@@ -124,8 +139,8 @@ export async function getAllUsers(req, res) {
             role: r.role,
             status: r.status,
             commissionRate: parseFloat(r.commission_rate),
-            currentlyOwed: parseFloat(r.currently_owed),
-            lifetimeEarnings: parseFloat(r.lifetime_earnings),
+            currentlyOwed: r.conversion_pending ? null : Number(r.currently_owed),
+            lifetimeEarnings: r.conversion_pending ? null : Number(r.lifetime_earnings),
             totalPaidOut: parseFloat(r.total_paid_out),
             bankName: r.bank_name,
             accountTitle: r.account_title,
@@ -156,12 +171,6 @@ export async function updateUserStatus(req, res) {
             return res.status(404).json({ success: false, error: 'User not found' });
         }
         const updatedUser = result.rows[0];
-        realtimeHub.broadcast({
-            type: 'USER_STATUS_CHANGED',
-            userId: updatedUser.id,
-            status: updatedUser.status,
-            user: updatedUser,
-        });
         return res.json({
             success: true,
             message: `User status updated to ${status}`,
@@ -201,6 +210,25 @@ export async function updateUserCommission(req, res) {
         return res.status(500).json({ success: false, error: err.message });
     }
 }
+export async function resetPartnerPassword(req, res) {
+    const password = req.body?.password;
+    if (typeof password !== 'string' || password.length < 6) {
+        return res.status(400).json({ success: false, error: 'Enter a password with at least 6 characters.' });
+    }
+    if (bcrypt.truncates(password)) {
+        return res.status(400).json({ success: false, error: 'Use a password of 72 UTF-8 bytes or fewer.' });
+    }
+
+    const hash = await bcrypt.hash(password, 10);
+    const result = await query(`UPDATE users SET password_hash = $1,
+        session_version = session_version + 1, updated_at = NOW()
+        WHERE id = $2 AND role != 'admin'`, [hash, req.params.userId]);
+    if (!result.rowCount) {
+        return res.status(404).json({ success: false, error: 'Partner account not found.' });
+    }
+    return res.json({ success: true });
+}
+
 export async function getPlatformReports(req, res) {
     try {
         // 1. Monthly Performance
@@ -210,10 +238,11 @@ export async function getPlatformReports(req, res) {
         COALESCE(SUM(ordered_count), 0)::int as total_ordered,
         COALESCE(SUM(shipped_count), 0)::int as total_shipped,
         COALESCE(SUM(returned_count), 0)::int as total_returned,
-        COALESCE(SUM(revenue_amount), 0)::numeric as total_revenue,
-        COALESCE(SUM(commission_amount) FILTER (WHERE user_id IS NOT NULL), 0) as total_commission,
-        COALESCE(SUM(commission_amount) FILTER (WHERE user_id IS NULL), 0) as unassigned_earnings
-      FROM earnings_reports
+        COUNT(*) FILTER (WHERE ${unconvertedReport})::int as pending_conversion_count,
+        COALESCE(SUM(revenue_amount) FILTER (WHERE NOT (${unconvertedReport})), 0) as total_revenue,
+        COALESCE(SUM(commission_amount) FILTER (WHERE user_id IS NOT NULL AND NOT (${unconvertedReport})), 0) as total_commission,
+        COALESCE(SUM(commission_amount) FILTER (WHERE user_id IS NULL AND NOT (${unconvertedReport})), 0) as unassigned_earnings
+      FROM earnings_reports e
       GROUP BY month
       ORDER BY MAX(created_at) DESC
     `);
@@ -222,10 +251,11 @@ export async function getPlatformReports(req, res) {
       SELECT
         country,
         COALESCE(SUM(ordered_count), 0)::int as orders_count,
-        COALESCE(SUM(revenue_amount), 0)::numeric as revenue,
-        COALESCE(SUM(commission_amount) FILTER (WHERE user_id IS NOT NULL), 0) as commission,
-        COALESCE(SUM(commission_amount) FILTER (WHERE user_id IS NULL), 0) as unassigned_earnings
-      FROM earnings_reports
+        COUNT(*) FILTER (WHERE ${unconvertedReport})::int as pending_conversion_count,
+        COALESCE(SUM(revenue_amount) FILTER (WHERE NOT (${unconvertedReport})), 0) as revenue,
+        COALESCE(SUM(commission_amount) FILTER (WHERE user_id IS NOT NULL AND NOT (${unconvertedReport})), 0) as commission,
+        COALESCE(SUM(commission_amount) FILTER (WHERE user_id IS NULL AND NOT (${unconvertedReport})), 0) as unassigned_earnings
+      FROM earnings_reports e
       GROUP BY country
       ORDER BY commission DESC, revenue DESC
     `);
@@ -234,8 +264,9 @@ export async function getPlatformReports(req, res) {
       SELECT
         u.id, u.name, u.email,
         COALESCE(SUM(e.shipped_count), 0)::int as items_sold,
-        COALESCE(SUM(e.revenue_amount), 0)::numeric as revenue_generated,
-        COALESCE(SUM(e.commission_amount), 0)::numeric as commission_earned
+        COUNT(*) FILTER (WHERE ${unconvertedReport})::int as pending_conversion_count,
+        COALESCE(SUM(e.revenue_amount) FILTER (WHERE NOT (${unconvertedReport})), 0) as revenue_generated,
+        COALESCE(SUM(e.commission_amount) FILTER (WHERE NOT (${unconvertedReport})), 0) as commission_earned
       FROM users u
       JOIN earnings_reports e ON u.id = e.user_id
       WHERE u.role != 'admin'
@@ -247,6 +278,7 @@ export async function getPlatformReports(req, res) {
             success: true,
             monthly: monthlyReports.rows.map(r => ({
                 month: r.month,
+                pendingConversionCount: r.pending_conversion_count,
                 totalOrdered: r.total_ordered,
                 totalShipped: r.total_shipped,
                 totalReturned: r.total_returned,
@@ -256,6 +288,7 @@ export async function getPlatformReports(req, res) {
             })),
             byCountry: countryBreakdown.rows.map(r => ({
                 country: r.country,
+                pendingConversionCount: r.pending_conversion_count,
                 ordersCount: r.orders_count,
                 revenue: parseFloat(r.revenue),
                 commission: parseFloat(r.commission),
@@ -266,6 +299,7 @@ export async function getPlatformReports(req, res) {
                 name: r.name,
                 email: r.email,
                 itemsSold: r.items_sold,
+                pendingConversionCount: r.pending_conversion_count,
                 revenueGenerated: parseFloat(r.revenue_generated),
                 commissionEarned: parseFloat(r.commission_earned),
             })),
@@ -323,34 +357,31 @@ export async function processPayout(req, res) {
     try {
         const id = req.params.id || req.params.payoutId || req.body?.payoutId;
         const { receiptTitle } = req.body;
-        const client = await query('SELECT * FROM payouts WHERE id = $1', [id]);
-        if (client.rows.length === 0) {
-            return res.status(404).json({ success: false, error: 'Payout record not found' });
-        }
-        const payout = client.rows[0];
-        if (payout.status === 'paid') {
-            return res.status(400).json({ success: false, error: 'This payout has already been marked as paid' });
-        }
-        const payoutAmount = parseFloat(payout.amount);
-        // Update payout status to paid
-        await query(`UPDATE payouts
-       SET status = 'paid', paid_at = NOW(), receipt_title = $1
-       WHERE id = $2`, [receiptTitle || `Payout receipt — ${payout.month_covered}`, id]);
-        // Deduct from user currently_owed, add to total_paid_out
-        await query(`UPDATE users
-       SET currently_owed = GREATEST(0, currently_owed - $1),
-           total_paid_out = total_paid_out + $1,
-           updated_at = NOW()
-       WHERE id = $2`, [payoutAmount, payout.user_id]);
-        realtimeHub.broadcast({
-            type: 'PAYOUT_PROCESSED',
-            payoutId: id,
-            userId: payout.user_id,
-            amount: payoutAmount,
+        const result = await withTransaction(async client => {
+            const { rows: [payout] } = await client.query(`SELECT p.*, u.currently_owed,
+                ${partnerAwaitingConversion} AS conversion_pending FROM payouts p JOIN users u ON u.id = p.user_id
+                WHERE p.id = $1 FOR UPDATE OF p, u`, [id]);
+            if (!payout) return { status: 404, error: 'Payout record not found' };
+            if (payout.status === 'paid') return { status: 400, error: 'This payout has already been marked as paid' };
+            if (payout.conversion_pending) return { status: 409, error: 'Convert the partner’s pending Amazon reports to PKR before paying.' };
+            if (!Number.isFinite(Number(payout.amount)) || Number(payout.amount) <= 0) {
+                return { status: 400, error: 'The payout must have a positive PKR amount.' };
+            }
+            if (Number(payout.amount) > Number(payout.currently_owed)) {
+                return { status: 409, error: 'The requested payout exceeds the current PKR balance.' };
+            }
+            await client.query(`UPDATE payouts SET status = 'paid', paid_at = NOW(), receipt_title = $1
+                WHERE id = $2`, [receiptTitle || `Payout receipt — ${payout.month_covered}`, id]);
+            await client.query(`UPDATE users SET currently_owed = currently_owed - $1,
+                total_paid_out = total_paid_out + $1, updated_at = NOW() WHERE id = $2`, [payout.amount, payout.user_id]);
+            return { payout };
         });
+        if (result.error) return res.status(result.status).json({ success: false, error: result.error });
+        const payout = result.payout;
+        const payoutAmount = Number(payout.amount);
         return res.json({
             success: true,
-            message: `Payout of Rs. ${payoutAmount.toLocaleString()} marked as paid successfully`,
+            message: `Payout of ${formatPkr(payoutAmount)} marked as paid successfully`,
         });
     }
     catch (err) {
@@ -382,10 +413,11 @@ export async function getAllLinks(req, res) {
         }
         sql += ` ORDER BY l.created_at DESC`;
         const result = await query(sql, params);
+        const currentRows = await refreshStoredAffiliateUrls(result.rows);
         return res.json({
             success: true,
             count: result.rows.length,
-            links: result.rows.map(row => ({
+            links: currentRows.map(row => ({
                 id: row.id,
                 partnerId: row.user_id,
                 partnerName: row.partner_name,
@@ -414,15 +446,22 @@ export async function getAllLinks(req, res) {
         return res.status(500).json({ success: false, error: err.message });
     }
 }
+export async function quoteAmazonReport(req, res) {
+    try {
+        const quote = await getReportExchangeQuote(req.body);
+        return res.json({ success: true, ...quote });
+    } catch (error) {
+        if (error instanceof AmazonReportError) {
+            return res.status(error.status).json({ success: false, error: error.message });
+        }
+        console.error('quoteAmazonReport error:', error);
+        return res.status(500).json({ success: false, error: 'Could not load the exchange rate for this report.' });
+    }
+}
+
 export async function importAmazonOrders(req, res) {
     try {
         const report = await saveAmazonReport(req.body);
-        if (report.duplicateCount < report.orders.length) {
-            realtimeHub.broadcast({
-                type: 'EARNINGS_UPDATED', month: report.month,
-                attributedCount: report.attributedCount, unattributedCount: report.unattributedCount,
-            });
-        }
         return res.json(report);
     } catch (error) {
         if (error instanceof AmazonReportError) {
@@ -438,7 +477,7 @@ export async function importAmazonOrders(req, res) {
  */
 export async function createUserByAdmin(req, res) {
     try {
-        const { name, email, password, commissionRate, status, phone, countryCode, trackingId } = req.body;
+        const { name, email, password, commissionRate, status, phone, countryCode, trackingId, trackingIds } = req.body;
         if (!name || !name.trim()) {
             return res.status(400).json({ success: false, error: 'Full name is required' });
         }
@@ -449,7 +488,7 @@ export async function createUserByAdmin(req, res) {
             return res.status(400).json({ success: false, error: 'Password is required and must be at least 6 characters' });
         }
 
-        const assignment = parseTrackingAssignment(countryCode, trackingId);
+        const assignments = parseTrackingAssignments(trackingIds === undefined ? [{ countryCode, tag: trackingId }] : trackingIds);
         const cleanEmail = email.trim().toLowerCase();
         // Check for existing account
         const existing = await query('SELECT id FROM users WHERE LOWER(email) = $1', [cleanEmail]);
@@ -479,7 +518,7 @@ export async function createUserByAdmin(req, res) {
                               lifetime_earnings, total_paid_out, store_slug, is_page_live, created_at
                 `, [userId, name.trim(), cleanEmail, passwordHash, phone || '', userStatus, parsedCommission, storeSlug]);
                 if (rows.length) {
-                    await assignPartnerTrackingId(client, userId, assignment);
+                    await assignPartnerTrackingIds(client, userId, assignments);
                     return rows[0];
                 }
             }
@@ -509,6 +548,9 @@ export async function createUserByAdmin(req, res) {
     } catch (err) {
         if (err instanceof PartnerTrackingError) {
             return res.status(err.status).json({ success: false, error: err.message });
+        }
+        if (err.constraint === 'amazon_tracking_id_ownership') {
+            return res.status(409).json({ success: false, error: 'The tracking ID is reserved for another partner or marketplace.' });
         }
         if (err.code === '23505' && err.constraint === 'users_email_key') {
             return res.status(400).json({ success: false, error: 'An account with this email address already exists' });
@@ -830,8 +872,8 @@ export async function testAmazonTagResolution(req, res) {
         }
 
         const market = detectMarketplace(url);
-        const tag = getAffiliateTagForMarketplace(market);
-        const parsed = parseAmazonUrl(url);
+        const tag = await getLinkTrackingTag(market);
+        const parsed = parseAmazonUrl(url, tag);
 
         return res.json({
             success: true,

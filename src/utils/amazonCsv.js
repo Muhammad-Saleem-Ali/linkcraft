@@ -5,6 +5,13 @@ export function amazonPartnerShare(earnings, rate) {
     return Math.sign(earnings) * Math.round(cents * percent / 100) / 100;
 }
 
+// Settle the source amount to cents first, then apply the report's six-decimal rate.
+export function convertToPkr(amount, pkrPerUnit) {
+    const cents = BigInt(Math.round(Math.abs(amount) * 100));
+    const rate = BigInt(Math.round(pkrPerUnit * 1_000_000));
+    return Math.sign(amount) * Number((cents * rate + 500_000n) / 1_000_000n) / 100;
+}
+
 function amazonLinkParams(value) {
     if (!value) return null;
     try {
@@ -105,13 +112,16 @@ export function parseAmazonCsv(text) {
     const orderedCol = findCol(['ordered items', 'items ordered', 'ordered', 'qty', 'quantity'], countExclusions);
     const shippedCol = findCol(['shipped items', 'items shipped', 'shipped'], countExclusions);
     const returnedCol = findCol(['returned items', 'items returned', 'returned'], countExclusions);
+    const clicksCol = identifierHeaders.findIndex(h => ['clicks', 'totalclicks', 'clickcount'].includes(h));
+    const returnedEarningsCol = findCol(['items returned earnings', 'returned earnings', 'returned commission']);
+    const returnedRevenueCol = findCol(['items returned revenue', 'returned revenue']);
     const revenueCol = findCol(
         ['shipped revenue', 'revenue', 'gross sales', 'sales', 'item price', 'price', 'amount'],
-        ['conversion', 'rate']
+        ['conversion', 'rate', 'return']
     );
     const commissionCol = findCol(
         ['total earnings', 'commission', 'earnings', 'advertising fee', 'ad fees', 'referral fees', 'referral fee', 'bounties', 'fees', 'fee'],
-        ['rate']
+        ['rate', 'return']
     );
     const countryCol = findCol(['marketplace', 'country', 'locale', 'region']);
     const dateCol = findCol(['order date', 'shipped date', 'date', 'period']);
@@ -120,7 +130,11 @@ export function parseAmazonCsv(text) {
         if (!val) return 0;
         const cleaned = String(val).replace(/[^0-9.-]/g, '');
         const num = parseFloat(cleaned);
-        return isNaN(num) ? 0 : num;
+        if (Number.isNaN(num)) return 0;
+        if (!Number.isSafeInteger(Math.round(Math.abs(num) * 100))) {
+            throw new RangeError('A CSV amount or count is too large. Check the report values.');
+        }
+        return num;
     };
 
     const orders = [];
@@ -146,6 +160,9 @@ export function parseAmazonCsv(text) {
         const orderedCount = orderedCol !== -1 ? Math.max(0, Math.round(cleanNumber(row[orderedCol]))) : (isTrackingSummary ? 0 : 1);
         const shippedCount = shippedCol !== -1 ? Math.max(0, Math.round(cleanNumber(row[shippedCol]))) : (isTrackingSummary ? 0 : orderedCount);
         const returnedCount = returnedCol !== -1 ? Math.max(0, Math.round(cleanNumber(row[returnedCol]))) : 0;
+        const clicks = /\d/.test(row[clicksCol] || '') ? Math.max(0, Math.round(cleanNumber(row[clicksCol]))) : null;
+        const returnedEarnings = /\d/.test(row[returnedEarningsCol] || '') ? Math.abs(cleanNumber(row[returnedEarningsCol])) : null;
+        const returnedRevenue = /\d/.test(row[returnedRevenueCol] || '') ? Math.abs(cleanNumber(row[returnedRevenueCol])) : null;
         const revenue = revenueCol !== -1 ? cleanNumber(row[revenueCol]) : 0;
         const commission = commissionCol !== -1 ? cleanNumber(row[commissionCol]) : 0;
         const country = countryCol !== -1 ? (row[countryCol] || 'US').trim() : 'US';
@@ -166,7 +183,7 @@ export function parseAmazonCsv(text) {
         const hasReportedUnits = (orderedCol !== -1 && orderedCount > 0) ||
             (shippedCol !== -1 && shippedCount > 0) || returnedCount > 0;
         const hasProductTitle = title && /^(product title|product name|item name)$/.test(headers[titleCol]);
-        if (trackingId || subtag || linkId || asin || hasProductTitle || commission !== 0 || revenue !== 0 || hasReportedUnits) {
+        if (trackingId || subtag || linkId || asin || hasProductTitle || commission !== 0 || revenue !== 0 || hasReportedUnits || clicks > 0) {
             const displayAsin = asin || (isTrackingSummary ? '' : 'B0-AMAZON');
             const displayName = title || (isTrackingSummary || subtag
                 ? `Amazon Store Summary (${trackingId || subtag || linkId || 'Unspecified'})`
@@ -183,6 +200,9 @@ export function parseAmazonCsv(text) {
                 orderedCount,
                 shippedCount,
                 returnedCount,
+                clicks,
+                returnedEarnings,
+                returnedRevenue,
                 revenue,
                 commission,
                 country,

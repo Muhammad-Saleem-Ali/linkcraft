@@ -2,6 +2,7 @@
 import React, { useState } from 'react';
 import { Download, Calendar, Globe, TrendingUp, Upload } from 'lucide-react';
 import ImportAmazonCsvModal from './ImportAmazonCsvModal';
+import { formatPkr } from '@/utils/currency';
 
 export default function AdminReportsTab({ reports, reportsFailed, showToast, onRefresh }) {
     const [isImportModalOpen, setIsImportModalOpen] = useState(false);
@@ -28,14 +29,16 @@ export default function AdminReportsTab({ reports, reportsFailed, showToast, onR
     const totalUnassignedEarnings = monthlyList.reduce((acc, m) => acc + m.unassignedEarnings, 0);
     const totalItemsSold = monthlyList.reduce((acc, m) => acc + (m.totalShipped || 0), 0);
 
+    const pendingConversionCount = monthlyList.reduce((sum, row) => sum + (row.pendingConversionCount || 0), 0);
+
     const handleExportCSV = () => {
         if (monthlyList.length === 0) {
             showToast('No monthly data available to export.');
             return;
         }
         const csvContent = 'data:text/csv;charset=utf-8,' +
-            'Month,Ordered,Shipped,Returned,Reported Sales,Affiliate Commission,Unassigned Amazon Earnings\n' +
-            monthlyList.map(m => `${m.month},${m.totalOrdered},${m.totalShipped},${m.totalReturned},${m.totalRevenue},${m.totalCommission},${m.unassignedEarnings}`).join('\n');
+            'Month,Ordered,Shipped,Returned,Reported Sales (PKR),Affiliate Commission (PKR),Unassigned Amazon Earnings (PKR),Rows awaiting conversion\n' +
+            monthlyList.map(m => `${m.month},${m.totalOrdered},${m.totalShipped},${m.totalReturned},${m.totalRevenue},${m.totalCommission},${m.unassignedEarnings},${m.pendingConversionCount || 0}`).join('\n');
         const encodedUri = encodeURI(csvContent);
         const link = document.createElement('a');
         link.setAttribute('href', encodedUri);
@@ -89,6 +92,12 @@ export default function AdminReportsTab({ reports, reportsFailed, showToast, onR
         </div>
       </div>
 
+      {pendingConversionCount > 0 && (
+        <div role="status" className="ilearner-card" style={{ padding: '1rem', color: '#92400E' }}>
+          {pendingConversionCount} previously imported {pendingConversionCount === 1 ? 'row needs' : 'rows need'} an exchange rate.
+          {' '}PKR totals include converted rows. Re-import the original CSV for its reporting month to apply the latest available rate.
+        </div>
+      )}
       {/* Report totals */}
       <div className="responsive-grid-3" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '1.25rem' }}>
         <div className="ilearner-card" style={{ padding: '1.5rem' }}>
@@ -96,7 +105,7 @@ export default function AdminReportsTab({ reports, reportsFailed, showToast, onR
             Reported Amazon Sales
           </span>
           <div style={{ fontSize: '2rem', fontWeight: 900, color: '#0F172A', margin: '0.375rem 0' }}>
-            Rs. {totalPlatformRevenue.toLocaleString()}
+            {formatPkr(totalPlatformRevenue)}
           </div>
         </div>
 
@@ -105,7 +114,7 @@ export default function AdminReportsTab({ reports, reportsFailed, showToast, onR
             Affiliate Commissions
           </span>
           <div style={{ fontSize: '2rem', fontWeight: 900, color: '#059669', margin: '0.375rem 0' }}>
-            Rs. {totalPartnerCommission.toLocaleString()}
+            {formatPkr(totalPartnerCommission)}
           </div>
           <span style={{ fontSize: '0.7813rem', color: '#64748B' }}>Commission credited to partner accounts</span>
         </div>
@@ -115,7 +124,7 @@ export default function AdminReportsTab({ reports, reportsFailed, showToast, onR
             Unassigned Amazon Earnings
           </span>
           <div style={{ fontSize: '2rem', fontWeight: 900, color: '#0F172A', margin: '0.375rem 0' }}>
-            Rs. {totalUnassignedEarnings.toLocaleString()}
+            {formatPkr(totalUnassignedEarnings)}
           </div>
           <span style={{ fontSize: '0.7813rem', color: '#64748B' }}>Amazon earnings on rows without a partner</span>
         </div>
@@ -185,13 +194,13 @@ export default function AdminReportsTab({ reports, reportsFailed, showToast, onR
                     {row.totalReturned}
                   </td>
                   <td style={{ padding: '1rem 0.75rem', textAlign: 'right', fontWeight: 700, color: '#0F172A' }}>
-                    Rs. {row.totalRevenue.toLocaleString()}
+                    {formatPkr(row.totalRevenue)}
                   </td>
                   <td style={{ padding: '1rem 0.75rem', textAlign: 'right', fontWeight: 800, color: '#06B6D4' }}>
-                    Rs. {row.totalCommission.toLocaleString()}
+                    {formatPkr(row.totalCommission)}
                   </td>
                   <td style={{ padding: '1rem 0.75rem', textAlign: 'right', fontWeight: 700 }}>
-                    Rs. {row.unassignedEarnings.toLocaleString()}
+                    {formatPkr(row.unassignedEarnings)}
                   </td>
                 </tr>))
               )}
@@ -249,14 +258,14 @@ export default function AdminReportsTab({ reports, reportsFailed, showToast, onR
 
                 <div style={{ textAlign: 'right' }}>
                   <span style={{ fontSize: '0.9375rem', fontWeight: 800, color: '#0F172A', display: 'block' }}>
-                    Rs. {item.revenue.toLocaleString()}
+                    {formatPkr(item.revenue)}
                   </span>
                   <span style={{ fontSize: '0.75rem', color: '#06B6D4', fontWeight: 700 }}>
-                    Rs. {item.commission.toLocaleString()} partner commission
+                    {formatPkr(item.commission)} partner commission
                   </span>
                   {item.unassignedEarnings !== 0 && (
                     <div style={{ fontSize: '0.75rem', color: '#B45309' }}>
-                      Rs. {item.unassignedEarnings.toLocaleString()} unassigned
+                      {formatPkr(item.unassignedEarnings)} unassigned
                     </div>
                   )}
                 </div>
@@ -308,10 +317,10 @@ export default function AdminReportsTab({ reports, reportsFailed, showToast, onR
 
                 <div style={{ textAlign: 'right' }}>
                   <span style={{ fontSize: '0.9375rem', fontWeight: 800, color: '#10B981', display: 'block' }}>
-                    Rs. {aff.revenueGenerated.toLocaleString()}
+                    {formatPkr(aff.revenueGenerated)}
                   </span>
                   <span style={{ fontSize: '0.75rem', color: '#64748B' }}>
-                    Rs. {aff.commissionEarned.toLocaleString()} earned
+                    {formatPkr(aff.commissionEarned)} earned
                   </span>
                 </div>
               </div>))
@@ -321,11 +330,10 @@ export default function AdminReportsTab({ reports, reportsFailed, showToast, onR
       </div>
 
       {/* Import Amazon Associates CSV Modal */}
-      <ImportAmazonCsvModal
-        isOpen={isImportModalOpen}
+      {isImportModalOpen && <ImportAmazonCsvModal
         onClose={() => setIsImportModalOpen(false)}
         onRefresh={onRefresh}
         showToast={showToast}
-      />
+      />}
     </div>);
 }

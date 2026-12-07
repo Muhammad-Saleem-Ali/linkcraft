@@ -1,14 +1,7 @@
 import { query } from '../db/index.js';
-import { resolveAmazonProduct, detectMarketplace, detectVisitorCountry, buildLocalizedAffiliateUrl, withAmazonTracking } from '../utils/amazon.js';
-import { realtimeHub } from '../utils/realtime.js';
-
-async function getPartnerTrackingIds(userId) {
-    const { rows } = await query(
-        'SELECT country_code, tag FROM partner_amazon_tracking_ids WHERE user_id = $1 AND active',
-        [userId]
-    );
-    return new Map(rows.map(row => [row.country_code, row.tag]));
-}
+import { resolveAmazonProduct, detectMarketplace, detectVisitorCountry, getLocalizedDestination, withAmazonTracking } from '../utils/amazon.js';
+import { partnerAwaitingConversion } from '../services/partnerPerformance.js';
+import { getLinkTrackingTag, refreshStoredAffiliateUrls } from '../services/linkTracking.js';
 
 export async function getAllLinks(req, res) {
     try {
@@ -43,7 +36,8 @@ export async function getAllLinks(req, res) {
         sql += ` ORDER BY l.created_at DESC`;
         const result = await query(sql, params);
         // Map to camelCase response matching frontend interface
-        const links = result.rows.map((row) => ({
+        const currentRows = await refreshStoredAffiliateUrls(result.rows);
+        const links = currentRows.map((row) => ({
             id: row.id,
             partnerId: row.user_id,
             partnerName: row.partner_name,
@@ -68,16 +62,17 @@ export async function getAllLinks(req, res) {
         }));
         // Also get active user info for dashboard header
         const defaultUserId = req.user ? req.user.id : 'usr_ahmar';
-        const userRes = await query(`SELECT id, name, email, phone, commission_rate, currently_owed, lifetime_earnings, total_paid_out
-       FROM users WHERE id = $1`, [defaultUserId]);
+        const userRes = await query(`SELECT id, name, email, phone, commission_rate, currently_owed, lifetime_earnings,
+            total_paid_out, ${partnerAwaitingConversion} AS conversion_pending
+            FROM users u WHERE id = $1`, [defaultUserId]);
         const user = userRes.rows.length > 0 ? {
             id: userRes.rows[0].id,
             name: userRes.rows[0].name,
             email: userRes.rows[0].email,
             phone: userRes.rows[0].phone,
             commissionRate: parseFloat(userRes.rows[0].commission_rate),
-            currentlyOwed: parseFloat(userRes.rows[0].currently_owed),
-            lifetimeEarnings: parseFloat(userRes.rows[0].lifetime_earnings),
+            currentlyOwed: userRes.rows[0].conversion_pending ? null : Number(userRes.rows[0].currently_owed),
+            lifetimeEarnings: userRes.rows[0].conversion_pending ? null : Number(userRes.rows[0].lifetime_earnings),
             totalPaidOut: parseFloat(userRes.rows[0].total_paid_out),
         } : null;
         return res.json({ success: true, links, user });
@@ -98,7 +93,7 @@ export async function getLinkBySlug(req, res) {
         if (result.rows.length === 0) {
             return res.status(404).json({ success: false, error: 'Product link not found' });
         }
-        const row = result.rows[0];
+        const [row] = await refreshStoredAffiliateUrls(result.rows);
         query('UPDATE affiliate_links SET views = views + 1 WHERE id = $1', [row.id]).catch(console.error);
         const link = {
             id: row.id,
@@ -138,7 +133,7 @@ export async function createAffiliateLinkInternal(params) {
     const source = country && /^[A-Z0-9]{10}$/i.test(rawAsin)
         ? `https://${detectMarketplace(country).domain}/dp/${rawAsin}`
         : destinationUrl;
-    const [productInfo, partnerTags] = await Promise.all([resolveAmazonProduct(source), getPartnerTrackingIds(userId)]);
+    const productInfo = await resolveAmazonProduct(source, market => getLinkTrackingTag(market, userId));
     // Generate unique slug
     let rawSlug = customSlug || productInfo.asin.toLowerCase();
     rawSlug = rawSlug.replace(/[^a-z0-9-]/g, '-').slice(0, 30);
@@ -159,8 +154,7 @@ export async function createAffiliateLinkInternal(params) {
     const finalCountry = productInfo.country || '🇺🇸';
     const shortUrl = `/r/${slug}`;
     const showcaseUrl = `/p/${slug}`;
-    const trackingTag = partnerTags.get(productInfo.countryCode) || productInfo.associateTag;
-    const trackedAffiliateUrl = withAmazonTracking(productInfo.affiliateUrl, trackingTag, userId, linkId);
+    const trackedAffiliateUrl = withAmazonTracking(productInfo.affiliateUrl, productInfo.associateTag, userId, linkId);
     const insertResult = await query(`INSERT INTO affiliate_links (
       id, user_id, name, destination_url, affiliate_url, short_slug,
       short_url, showcase_url, country, views, clicks, rating,
@@ -205,8 +199,6 @@ export async function createAffiliateLinkInternal(params) {
         status: row.status,
         createdAt: new Date(row.created_at).toLocaleDateString('en-US'),
     };
-    // Emit real-time event to connected SSE clients
-    realtimeHub.broadcast({ type: 'LINK_CREATED', link: newLink });
     return newLink;
 }
 export async function createLink(req, res) {
@@ -259,11 +251,6 @@ export async function revokeLink(req, res) {
             return res.status(404).json({ success: false, error: 'Link not found or unauthorized' });
         }
         const removedLink = result.rows[0];
-        realtimeHub.broadcast({
-            type: 'LINK_REVOKED',
-            id: removedLink.id,
-            slug: removedLink.short_slug,
-        });
         return res.json({
             success: true,
             message: 'Link removed successfully',
@@ -292,15 +279,14 @@ export async function handleRedirect(req, res) {
         const visitorCountryCode = detectVisitorCountry(req, productMarket.code);
 
         // 3. Build localized Amazon affiliate URL for visitor's marketplace
-        const localized = buildLocalizedAffiliateUrl({
+        const localized = getLocalizedDestination({
             asin: link.asin,
             destinationUrl: link.destination_url,
             fallbackAffiliateUrl: link.affiliate_url,
             countryCode: visitorCountryCode,
-            userId: link.user_id,
-            linkId: link.id,
-            partnerTags: await getPartnerTrackingIds(link.user_id),
         });
+        const tag = await getLinkTrackingTag({ code: localized.countryCode }, link.user_id);
+        const url = withAmazonTracking(localized.url, tag, link.user_id, link.id);
 
         // 3. Atomically increment views and clicks in PostgreSQL
         await query(`UPDATE affiliate_links SET clicks = clicks + 1, views = views + 1, updated_at = NOW() WHERE id = $1`, [link.id]);
@@ -314,17 +300,7 @@ export async function handleRedirect(req, res) {
         await query(`INSERT INTO link_clicks (link_id, user_id, short_slug, ip_address, user_agent, referrer, country)
        VALUES ($1, $2, $3, $4, $5, $6, $7)`, [link.id, link.user_id, link.short_slug, String(ip).slice(0, 50), String(userAgent), String(referrer), recordedCountry]);
 
-        // 5. Broadcast real-time SSE event for click and view counters
-        realtimeHub.broadcast({
-            type: 'CLICK_REGISTERED',
-            slug: link.short_slug,
-            link: { ...link, clicks: link.clicks + 1, views: link.views + 1 },
-            visitorCountry: visitorCountryCode,
-            destinationDomain: localized.domain,
-        });
-
-        // 6. Redirect to localized marketplace
-        return res.redirect(localized.url);
+        return res.redirect(url);
     }
     catch (err) {
         console.error('handleRedirect error:', err);
@@ -338,7 +314,7 @@ export async function previewProductInfo(req, res) {
         if (!url) {
             return res.status(400).json({ success: false, error: 'Amazon URL or ASIN is required' });
         }
-        const product = await resolveAmazonProduct(url);
+        const product = await resolveAmazonProduct(url, market => getLinkTrackingTag(market, req.user?.id));
         return res.json({ success: true, product });
     }
     catch (err) {

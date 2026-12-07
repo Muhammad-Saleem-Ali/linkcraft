@@ -1,8 +1,9 @@
 'use client';
 import React, { useState } from 'react';
 import { Calendar, Download, Eye, CheckCircle2, ChevronDown, Clock, Image as ImageIcon } from 'lucide-react';
+import { formatPkr } from '@/utils/currency';
 import { authFetch } from '@/utils/auth';
-import { useEarningsRefresh } from '@/hooks/useEarningsRefresh';
+import { usePageData } from '@/hooks/usePageData';
 export default function PayoutsSection({ showToast }) {
     const [activeHistoryFilter, setActiveHistoryFilter] = useState('all');
     const [showPayoutsGuide, setShowPayoutsGuide] = useState(true);
@@ -37,13 +38,18 @@ export default function PayoutsSection({ showToast }) {
             if (!signal.aborted) setIsLoading(false);
         }
     }, []);
-    useEarningsRefresh(loadPayoutsData);
+    usePageData(loadPayoutsData);
+    const paid = payoutsList.filter(tx => tx.status === 'Paid');
+    const thisYear = new Date().getFullYear();
+    const paidThisYear = paid.filter(tx => tx.paidAt && new Date(tx.paidAt).getFullYear() === thisYear)
+        .reduce((sum, tx) => sum + tx.amountPkr, 0);
+    const pendingPayouts = payoutsList.filter(tx => tx.status === 'Pending').reduce((sum, tx) => sum + tx.amountPkr, 0);
     const filteredPayouts = payoutsList.filter(tx => {
         if (activeHistoryFilter === 'all')
             return true;
         return (tx.status || '').toLowerCase() === activeHistoryFilter;
     });
-    return (<div className="animate-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', paddingBottom: '3rem' }}>
+    return (<div className="animate-fade-in" aria-busy={isLoading} style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', paddingBottom: '3rem' }}>
       
       {/* 1. Breadcrumb */}
       <div style={{ fontSize: '0.875rem', color: '#6B7280', display: 'flex', alignItems: 'center', gap: '0.375rem', fontWeight: 500 }}>
@@ -66,7 +72,7 @@ export default function PayoutsSection({ showToast }) {
           PAID TO YOUR BANK
         </span>
         <div style={{ fontSize: '2.75rem', fontWeight: 800, letterSpacing: '-0.02em', margin: '0.25rem 0 0.375rem' }}>
-          Rs. {totalPaidOut.toLocaleString()}
+          {formatPkr(totalPaidOut)}
         </div>
         <span style={{ fontSize: '0.8438rem', opacity: 0.85, display: 'block', marginBottom: '1.75rem' }}>
           {totalPaidOut > 0 ? 'Since account activation • active payments tracked' : 'No payout transfers issued yet'}
@@ -76,19 +82,19 @@ export default function PayoutsSection({ showToast }) {
         <div style={{ display: 'flex', gap: '3rem', borderTop: '1px solid rgba(255, 255, 255, 0.15)', paddingTop: '1.25rem' }}>
           <div>
             <span style={{ fontSize: '0.725rem', fontWeight: 700, letterSpacing: '0.05em', opacity: 0.85 }}>THIS YEAR</span>
-            <div style={{ fontSize: '1.125rem', fontWeight: 800, marginTop: '0.125rem' }}>{totalPaidOut.toLocaleString()}</div>
+            <div style={{ fontSize: '1.125rem', fontWeight: 800, marginTop: '0.125rem' }}>{formatPkr(paidThisYear)}</div>
           </div>
 
           <div>
-            <span style={{ fontSize: '0.725rem', fontWeight: 700, letterSpacing: '0.05em', opacity: 0.85 }}>AVG / MONTH</span>
+            <span style={{ fontSize: '0.725rem', fontWeight: 700, letterSpacing: '0.05em', opacity: 0.85 }}>AVG PAID TRANSFER</span>
             <div style={{ fontSize: '1.125rem', fontWeight: 800, marginTop: '0.125rem' }}>
-              {Math.round(totalPaidOut / (payoutsList.length || 1)).toLocaleString()}
+              {formatPkr(paid.length ? paid.reduce((sum, tx) => sum + tx.amountPkr, 0) / paid.length : 0)}
             </div>
           </div>
 
           <div>
             <span style={{ fontSize: '0.725rem', fontWeight: 700, letterSpacing: '0.05em', opacity: 0.85 }}>ON THE WAY</span>
-            <div style={{ fontSize: '1.125rem', fontWeight: 800, marginTop: '0.125rem' }}>0</div>
+            <div style={{ fontSize: '1.125rem', fontWeight: 800, marginTop: '0.125rem' }}>{formatPkr(pendingPayouts)}</div>
           </div>
         </div>
       </div>
@@ -134,7 +140,7 @@ export default function PayoutsSection({ showToast }) {
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                  <span style={{ fontSize: '1.0625rem', fontWeight: 800, color: '#1E1B4B' }}>Rs. {Number(row.amount || 0).toLocaleString()}</span>
+                  <span style={{ fontSize: '1.0625rem', fontWeight: 800, color: '#1E1B4B' }}>{row.amount == null ? 'Awaiting PKR conversion' : formatPkr(row.amount)}</span>
                   <ChevronDown size={18} color="#9CA3AF"/>
                 </div>
               </div>)))}

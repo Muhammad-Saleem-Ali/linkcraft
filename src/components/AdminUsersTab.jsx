@@ -3,6 +3,8 @@ import React, { useState } from 'react';
 import { Search, CheckCircle, XCircle, ExternalLink, Edit2, Check, X, CreditCard, Globe, Phone, Mail, Clock, UserPlus } from 'lucide-react';
 import CreateUserModal from '@/components/CreateUserModal';
 import PartnerTrackingIds from '@/components/PartnerTrackingIds';
+import PartnerPasswordForm from '@/components/PartnerPasswordForm';
+import { formatPkr } from '@/utils/currency';
 
 export default function AdminUsersTab({ users, marketplaces, onUpdateStatus, onUpdateCommission, onCreateUser, showToast }) {
     const [statusFilter, setStatusFilter] = useState('all');
@@ -61,7 +63,7 @@ export default function AdminUsersTab({ users, marketplaces, onUpdateStatus, onU
             Affiliate Partner Accounts
           </h2>
           <p style={{ fontSize: '0.875rem', color: '#64748B', marginTop: '0.25rem' }}>
-            Inspect user statuses, approve pending applications, configure commission splits, and audit earnings.
+            Inspect a partner to assign marketplace tracking IDs, manage their account, or review earnings.
           </p>
         </div>
 
@@ -270,12 +272,12 @@ export default function AdminUsersTab({ users, marketplaces, onUpdateStatus, onU
 
                     {/* Currently Owed */}
                     <td style={{ padding: '1rem 0.75rem', textAlign: 'right', fontWeight: 800, color: user.currentlyOwed > 0 ? '#D97706' : '#94A3B8' }}>
-                      Rs. {user.currentlyOwed.toLocaleString()}
+                      {user.currentlyOwed == null ? 'Awaiting conversion' : formatPkr(user.currentlyOwed)}
                     </td>
 
                     {/* Lifetime Earned */}
                     <td style={{ padding: '1rem 0.75rem', textAlign: 'right', fontWeight: 800, color: '#10B981' }}>
-                      Rs. {user.lifetimeEarnings.toLocaleString()}
+                      {formatPkr(user.lifetimeEarnings)}
                     </td>
 
                     {/* Actions */}
@@ -372,11 +374,11 @@ export default function AdminUsersTab({ users, marketplaces, onUpdateStatus, onU
               </div>
               <div style={{ padding: '0.625rem 0.5rem', borderRadius: '10px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', textAlign: 'center' }}>
                 <span style={{ fontSize: '0.6875rem', color: '#64748B', display: 'block', fontWeight: 600 }}>Owed</span>
-                <span style={{ fontSize: '0.875rem', fontWeight: 800, color: selectedUser.currentlyOwed > 0 ? '#D97706' : '#64748B' }}>Rs. {selectedUser.currentlyOwed || 0}</span>
+                <span style={{ fontSize: '0.875rem', fontWeight: 800, color: selectedUser.currentlyOwed > 0 ? '#D97706' : '#64748B' }}>{selectedUser.currentlyOwed == null ? 'Awaiting conversion' : formatPkr(selectedUser.currentlyOwed)}</span>
               </div>
               <div style={{ padding: '0.625rem 0.5rem', borderRadius: '10px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', textAlign: 'center' }}>
                 <span style={{ fontSize: '0.6875rem', color: '#64748B', display: 'block', fontWeight: 600 }}>Earned</span>
-                <span style={{ fontSize: '0.875rem', fontWeight: 800, color: '#10B981' }}>Rs. {selectedUser.lifetimeEarnings || 0}</span>
+                <span style={{ fontSize: '0.875rem', fontWeight: 800, color: '#10B981' }}>{formatPkr(selectedUser.lifetimeEarnings)}</span>
               </div>
             </div>
 
@@ -457,6 +459,8 @@ export default function AdminUsersTab({ users, marketplaces, onUpdateStatus, onU
               </div>
             </div>
 
+            <PartnerPasswordForm key={`password-${selectedUser.id}`} partner={selectedUser} showToast={showToast} />
+
             {/* Commission Profit Split Configuration in Modal */}
             <div style={{ marginBottom: '1.25rem', padding: '1rem', borderRadius: '14px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.375rem' }}>
@@ -497,7 +501,7 @@ export default function AdminUsersTab({ users, marketplaces, onUpdateStatus, onU
               </div>
             </div>
 
-            <PartnerTrackingIds key={selectedUser.id} userId={selectedUser.id} marketplaces={marketplaces} showToast={showToast}/>
+            <PartnerTrackingIds key={selectedUser.id} userId={selectedUser.id} email={selectedUser.email} marketplaces={marketplaces} showToast={showToast}/>
 
             {/* Partner Info Details List */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.625rem', marginBottom: '1.25rem' }}>

@@ -1,4 +1,7 @@
 import { query } from '../db/index.js';
+import { getPartnerPerformance } from '../services/partnerPerformance.js';
+import { formatPkr } from '../../utils/currency.js';
+
 export async function getOverviewStats(req, res) {
     try {
         const userId = req.user?.id;
@@ -24,35 +27,11 @@ export async function getOverviewStats(req, res) {
                 },
             });
         }
-        // 1. Fetch user data
-        const userRes = await query('SELECT * FROM users WHERE id = $1', [userId]);
-        if (userRes.rows.length === 0) {
-            return res.status(404).json({ success: false, error: 'User not found' });
-        }
-        const user = userRes.rows[0];
-        // 2. Fetch aggregate stats from links for this user
-        const linksAgg = await query(`SELECT
-        COUNT(*)::int as total_links,
-        COALESCE(SUM(views), 0)::int as total_views,
-        COALESCE(SUM(clicks), 0)::int as total_clicks
-       FROM affiliate_links
-       WHERE user_id = $1 AND status != 'revoked'`, [userId]);
-        const stats = linksAgg.rows[0];
-        const conversionRate = stats.total_views > 0
-            ? ((stats.total_clicks / stats.total_views) * 100).toFixed(1) + '%'
-            : '0.0%';
-        // Today & Last 7 days metrics
-        const todayAgg = await query(`SELECT
-        COUNT(*)::int as today_links,
-        COALESCE(SUM(views), 0)::int as today_views,
-        COALESCE(SUM(clicks), 0)::int as today_clicks
-       FROM affiliate_links
-       WHERE user_id = $1 AND status != 'revoked' AND created_at >= CURRENT_DATE`, [userId]);
-        const last7DaysAgg = await query(`SELECT
-        COALESCE(SUM(views), 0)::int as last_7_days_views,
-        COALESCE(SUM(clicks), 0)::int as last_7_days_clicks
-       FROM affiliate_links
-       WHERE user_id = $1 AND status != 'revoked' AND created_at >= NOW() - INTERVAL '7 days'`, [userId]);
+        const performance = await getPartnerPerformance(userId);
+        if (!performance) return res.status(404).json({ success: false, error: 'User not found' });
+        const { rows: [traffic] } = await query(`SELECT COUNT(*)::int AS last_week_clicks,
+            COUNT(*) FILTER (WHERE created_at >= CURRENT_DATE)::int AS today_clicks
+            FROM link_clicks WHERE user_id = $1 AND created_at >= CURRENT_DATE - 6`, [userId]);
         // 3. Best performers for this user
         const bestPerformersRes = await query(`SELECT name as title, clicks, views,
         CASE WHEN views > 0 THEN ROUND((clicks::numeric / views::numeric * 100), 1) || '%' ELSE '0.0%' END as conv
@@ -67,7 +46,9 @@ export async function getOverviewStats(req, res) {
        ORDER BY created_at DESC
        LIMIT 5`, [userId]);
         // 5. Monthly breakdown from real earnings reports
-        const monthlyReports = await query(`SELECT month, status, COALESCE(SUM(commission_amount), 0) as amount
+        const monthlyReports = await query(`SELECT month, status,
+            CASE WHEN NOT BOOL_OR(import_key IS NOT NULL AND pkr_per_unit IS NULL)
+                THEN SUM(commission_amount) END AS amount
        FROM earnings_reports
        WHERE user_id = $1
        GROUP BY month, status
@@ -75,24 +56,15 @@ export async function getOverviewStats(req, res) {
         const monthlyPending = monthlyReports.rows.map(r => ({
             month: r.month,
             status: r.status === 'paid' ? 'Paid' : 'Pending',
-            amount: parseFloat(r.amount),
+            amount: r.amount === null ? null : Number(r.amount),
             statusType: r.status === 'paid' ? 'success' : 'warning',
         }));
         return res.json({
             success: true,
             stats: {
-                views: stats.total_views,
-                clicks: stats.total_clicks,
-                links: stats.total_links,
-                conversion: conversionRate,
-                todayViews: todayAgg.rows[0]?.today_views || 0,
-                todayClicks: todayAgg.rows[0]?.today_clicks || 0,
-                todayLinks: todayAgg.rows[0]?.today_links || 0,
-                last7DaysViews: last7DaysAgg.rows[0]?.last_7_days_views || 0,
-                last7DaysClicks: last7DaysAgg.rows[0]?.last_7_days_clicks || 0,
-                currentlyOwed: parseFloat(user.currently_owed || 0),
-                lifetimeEarnings: parseFloat(user.lifetime_earnings || 0),
-                totalPaidOut: parseFloat(user.total_paid_out || 0),
+                ...performance,
+                todayClicks: traffic.today_clicks,
+                last7DaysClicks: traffic.last_week_clicks,
                 monthlyPending,
                 bestPerformers: bestPerformersRes.rows,
                 recentLinks: recentLinksRes.rows,
@@ -108,85 +80,75 @@ export async function getChartData(req, res) {
     try {
         const userId = req.user?.id;
         const { range = '7-Day Trends' } = req.query;
-        if (!userId) {
-            return res.json({
-                success: true,
-                data: {
-                    labels: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
-                    maxY: 10,
-                    yTicks: [10, 8, 6, 4, 2, 0],
-                    series1: { name: 'Views', color: '#0EA5E9', values: [0, 0, 0, 0, 0, 0, 0] },
-                    series2: { name: 'Clicks', color: '#06B6D4', values: [0, 0, 0, 0, 0, 0, 0] },
-                },
-            });
+        let labels;
+        let series1;
+        let series2;
+        const monthlyLocal = range === 'Monthly'
+            ? await query(`SELECT date_trunc('month', created_at) AS period,
+                    to_char(date_trunc('month', created_at), 'Mon YYYY') AS label, COUNT(*)::int AS clicks
+                FROM link_clicks WHERE user_id = $1 GROUP BY period ORDER BY period DESC LIMIT 6`, [userId])
+            : null;
+        if (monthlyLocal?.rows.length) {
+            const periods = monthlyLocal.rows.reverse();
+            labels = periods.map(row => row.label);
+            series1 = { name: 'LinkCraft clicks', color: '#06B6D4', values: periods.map(row => row.clicks) };
+        } else if (range === 'Revenue' || range === 'Monthly') {
+            // Tracking-ID summaries have a reporting month, but no day or per-product breakdown.
+            const { rows } = await query(`SELECT month, SUM(reported_clicks) AS clicks,
+                    SUM(revenue_amount) AS revenue, SUM(commission_amount) AS commission,
+                    BOOL_OR(import_key IS NOT NULL AND pkr_per_unit IS NULL) AS conversion_pending,
+                    MAX(created_at) AS imported_at
+                FROM earnings_reports WHERE user_id = $1
+                GROUP BY month`, [userId]);
+            const dateFor = row => {
+                const month = Date.parse('1 ' + row.month);
+                return Number.isFinite(month) ? month : new Date(row.imported_at).getTime();
+            };
+            const periods = rows.filter(row => range === 'Revenue' ? !row.conversion_pending : row.clicks !== null)
+                .sort((a, b) => dateFor(a) - dateFor(b)).slice(-6);
+            labels = periods.map(row => row.month);
+            if (range === 'Revenue') {
+                series1 = { name: 'Reported sales (PKR)', color: '#10B981', values: periods.map(row => Number(row.revenue)) };
+                series2 = { name: 'Your commission (PKR)', color: '#06B6D4', values: periods.map(row => Number(row.commission)) };
+            } else {
+                series1 = { name: 'Amazon-reported clicks', color: '#06B6D4', values: periods.map(row => Number(row.clicks)) };
+            }
+        } else if (range === 'Top Products') {
+            const { rows } = await query(`SELECT name, clicks FROM affiliate_links
+                WHERE user_id = $1 AND status != 'revoked' ORDER BY clicks DESC, name LIMIT 6`, [userId]);
+            labels = rows.map(row => row.name);
+            series1 = { name: 'Product clicks', color: '#06B6D4', values: rows.map(row => Number(row.clicks)) };
+        } else {
+            const { rows } = await query(`SELECT TO_CHAR(d.day, 'Mon DD') AS label, COUNT(c.id)::int AS clicks
+                FROM generate_series(CURRENT_DATE - 6, CURRENT_DATE, INTERVAL '1 day') AS d(day)
+                LEFT JOIN link_clicks c ON c.user_id = $1 AND c.created_at >= d.day
+                    AND c.created_at < d.day + INTERVAL '1 day'
+                GROUP BY d.day ORDER BY d.day`, [userId]);
+            labels = rows.map(row => row.label);
+            series1 = { name: 'LinkCraft clicks', color: '#06B6D4', values: rows.map(row => row.clicks) };
         }
-        if (range === 'Revenue') {
-            const reports = await query(`SELECT month,
-                    SUM(revenue_amount) AS revenue, SUM(commission_amount) AS commission
-                FROM earnings_reports
-                WHERE user_id = $1
-                GROUP BY month
-                ORDER BY MAX(created_at) DESC, month DESC
-                LIMIT 6`, [userId]);
-            const periods = reports.rows.reverse();
-            const sales = periods.map(row => Number(row.revenue));
-            const commissions = periods.map(row => Number(row.commission));
-            const minY = Math.min(0, ...sales, ...commissions);
-            const maxY = Math.max(minY === 0 ? 1 : 0, ...sales, ...commissions);
-            return res.json({
-                success: true,
-                data: {
-                    labels: periods.map(row => row.month),
-                    minY,
-                    maxY,
-                    yTicks: [1, 0.75, 0.5, 0.25, 0].map(part => Number((minY + (maxY - minY) * part).toFixed(2))),
-                    series1: { name: 'Reported Sales (Rs.)', color: '#10B981', values: sales },
-                    series2: { name: 'Your Commission (Rs.)', color: '#06B6D4', values: commissions },
-                },
-            });
-        }
-        // Query actual links count & clicks for this user
-        const linksRes = await query(`SELECT name, views, clicks FROM affiliate_links WHERE user_id = $1 AND status != 'revoked' ORDER BY clicks DESC LIMIT 6`, [userId]);
-        const totalViews = linksRes.rows.reduce((sum, r) => sum + (r.views || 0), 0);
-        const totalClicks = linksRes.rows.reduce((sum, r) => sum + (r.clicks || 0), 0);
-        const chartDatasets = {
-            '7-Day Trends': {
-                labels: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
-                maxY: totalViews > 0 ? Math.max(10, Math.ceil(totalViews * 0.4)) : 10,
-                yTicks: [10, 8, 6, 4, 2, 0],
-                series1: {
-                    name: 'Views',
-                    color: '#0EA5E9',
-                    values: totalViews > 0 ? [Math.round(totalViews * 0.1), Math.round(totalViews * 0.15), Math.round(totalViews * 0.25), Math.round(totalViews * 0.2), Math.round(totalViews * 0.18), Math.round(totalViews * 0.08), Math.round(totalViews * 0.04)] : [0, 0, 0, 0, 0, 0, 0],
-                },
-                series2: {
-                    name: 'Clicks',
-                    color: '#06B6D4',
-                    values: totalClicks > 0 ? [Math.round(totalClicks * 0.1), Math.round(totalClicks * 0.15), Math.round(totalClicks * 0.25), Math.round(totalClicks * 0.2), Math.round(totalClicks * 0.18), Math.round(totalClicks * 0.08), Math.round(totalClicks * 0.04)] : [0, 0, 0, 0, 0, 0, 0],
-                },
-            },
-            'Monthly': {
-                labels: ['May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct'],
-                maxY: totalViews > 0 ? Math.max(50, totalViews) : 50,
-                yTicks: [50, 37, 25, 12, 0],
-                series1: { name: 'Monthly Views', color: '#0EA5E9', values: totalViews > 0 ? [0, 0, 0, 0, Math.round(totalViews * 0.4), Math.round(totalViews * 0.6)] : [0, 0, 0, 0, 0, 0] },
-                series2: { name: 'Monthly Clicks', color: '#10B981', values: totalClicks > 0 ? [0, 0, 0, 0, Math.round(totalClicks * 0.4), Math.round(totalClicks * 0.6)] : [0, 0, 0, 0, 0, 0] },
-            },
-            'Top Products': {
-                labels: linksRes.rows.length > 0 ? linksRes.rows.map(r => r.name.slice(0, 18)) : ['No Products Yet'],
-                maxY: totalClicks > 0 ? Math.max(10, totalClicks) : 10,
-                yTicks: [10, 8, 6, 4, 2, 0],
-                series1: { name: 'Product Clicks', color: '#06B6D4', values: linksRes.rows.length > 0 ? linksRes.rows.map(r => r.clicks || 0) : [0] },
-            },
-        };
-        const data = chartDatasets[String(range)] || chartDatasets['7-Day Trends'];
-        return res.json({ success: true, data });
+        const values = [...series1.values, ...(series2?.values || [])];
+        const minY = Math.min(0, ...values);
+        const maxY = Math.max(minY === 0 ? 1 : 0, ...values);
+        return res.json({ success: true, data: {
+            labels, minY, maxY, series1, series2,
+            yTicks: [1, 0.75, 0.5, 0.25, 0].map(part => Number((minY + (maxY - minY) * part).toFixed(2))),
+        } });
     }
     catch (err) {
         console.error('getChartData error:', err);
         return res.status(500).json({ success: false, error: err.message });
     }
 }
+const countryAliases = {
+    US: ['US', 'USA', 'UNITED STATES', 'UNITED STATES OF AMERICA', '🇺🇸'],
+    GB: ['GB', 'UK', 'UNITED KINGDOM', '🇬🇧'],
+};
+function reportCountry(value) {
+    const raw = String(value || '').trim();
+    return Object.keys(countryAliases).find(code => countryAliases[code].includes(raw.toUpperCase())) || raw || 'Unspecified';
+}
+
 export async function getEarnings(req, res) {
     try {
         const userId = req.user?.id;
@@ -210,22 +172,15 @@ export async function getEarnings(req, res) {
             }
         }
         if (country && country !== 'All countries') {
-            const cLower = String(country).toLowerCase();
-            if (cLower.includes('united states') || cLower === 'us') {
-                params.push('%US%');
-                sql += ` AND (country ILIKE $${params.length} OR country ILIKE '%United States%')`;
-            } else if (cLower.includes('united kingdom') || cLower === 'uk' || cLower === 'gb') {
-                sql += ` AND (country ILIKE '%UK%' OR country ILIKE '%GB%' OR country ILIKE '%United Kingdom%')`;
-            } else {
-                params.push(`%${country}%`);
-                sql += ` AND country ILIKE $${params.length}`;
-            }
+            const code = reportCountry(country);
+            params.push(countryAliases[code] || [code.toUpperCase()]);
+            sql += ` AND COALESCE(NULLIF(UPPER(TRIM(country)), ''), 'UNSPECIFIED') = ANY($${params.length}::text[])`;
         }
         sql += ` ORDER BY created_at DESC`;
         const result = await query(sql, params);
 
         const monthsRes = await query(
-            `SELECT month FROM earnings_reports WHERE user_id = $1 GROUP BY month ORDER BY MAX(created_at) DESC`,
+            `SELECT month, country FROM earnings_reports WHERE user_id = $1 GROUP BY month, country ORDER BY MAX(created_at) DESC`,
             [userId]
         );
 
@@ -233,19 +188,28 @@ export async function getEarnings(req, res) {
             success: true,
             month: month || 'All months',
             country,
-            availableMonths: monthsRes.rows.map(r => r.month),
-            reports: result.rows.map(r => ({
-                id: r.id,
-                month: r.month,
-                productName: r.product_name,
-                orderedCount: r.ordered_count,
-                shippedCount: r.shipped_count,
-                returnedCount: r.returned_count,
-                revenueAmount: parseFloat(r.revenue_amount || 0),
-                commissionAmount: parseFloat(r.commission_amount || 0),
-                status: r.status,
-                country: r.country,
-            })),
+            availableMonths: [...new Set(monthsRes.rows.map(r => r.month))],
+            availableCountries: [...new Set(monthsRes.rows.map(r => reportCountry(r.country)))].sort(),
+            reports: result.rows.map(r => {
+                const conversionPending = r.import_key != null && r.pkr_per_unit == null;
+                return {
+                    id: r.id,
+                    month: r.month,
+                    productName: r.product_name,
+                    orderedCount: r.ordered_count,
+                    shippedCount: r.shipped_count,
+                    returnedCount: r.returned_count,
+                    reportedClicks: r.reported_clicks == null ? null : Number(r.reported_clicks),
+                    revenueAmount: conversionPending || r.revenue_amount == null ? null : Number(r.revenue_amount),
+                    commissionAmount: conversionPending || r.commission_amount == null ? null : Number(r.commission_amount),
+                    grossEarningsAmount: conversionPending || r.gross_earnings_amount == null ? null : Number(r.gross_earnings_amount),
+                    returnedRevenueAmount: conversionPending || r.returned_revenue_amount == null ? null : Number(r.returned_revenue_amount),
+                    returnedEarningsAmount: conversionPending || r.returned_earnings_amount == null ? null : Number(r.returned_earnings_amount),
+                    conversionPending,
+                    status: r.status,
+                    country: reportCountry(r.country),
+                };
+            }),
         });
     }
     catch (err) {
@@ -268,7 +232,9 @@ export async function getPayouts(req, res) {
             payouts: result.rows.map(r => ({
                 id: r.id,
                 payoutTag: r.payout_tag,
-                amount: `Rs. ${parseFloat(r.amount).toLocaleString()}`,
+                amount: formatPkr(r.amount),
+                amountPkr: Number(r.amount),
+                paidAt: r.paid_at,
                 status: r.status === 'paid' ? 'Paid' : 'Pending',
                 date: r.paid_at ? new Date(r.paid_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : 'Pending',
                 flags: r.countries,
@@ -289,14 +255,22 @@ export async function requestPayout(req, res) {
             return res.status(401).json({ success: false, error: 'Unauthorized: Please log in' });
         }
         const { amount, monthCovered = 'Current Owed' } = req.body;
-        const userRes = await query('SELECT currently_owed FROM users WHERE id = $1', [userId]);
+        const userRes = await query(`SELECT currently_owed, EXISTS (
+            SELECT 1 FROM earnings_reports WHERE user_id = $1 AND import_key IS NOT NULL AND pkr_per_unit IS NULL
+        ) AS conversion_pending FROM users WHERE id = $1`, [userId]);
         if (userRes.rows.length === 0) {
             return res.status(404).json({ success: false, error: 'User not found' });
         }
+        if (userRes.rows[0].conversion_pending) {
+            return res.status(409).json({ success: false, error: 'A report is awaiting PKR conversion. Ask your administrator to re-import it before requesting a payout.' });
+        }
         const currentlyOwed = parseFloat(userRes.rows[0].currently_owed || 0);
-        const requestedAmount = amount ? parseFloat(amount) : currentlyOwed;
-        if (requestedAmount <= 0) {
-            return res.status(400).json({ success: false, error: 'Cannot request payout with Rs. 0 balance' });
+        const requestedAmount = Number(amount ?? currentlyOwed);
+        if (!Number.isFinite(requestedAmount) || requestedAmount <= 0) {
+            return res.status(400).json({ success: false, error: 'A payout requires a positive PKR balance.' });
+        }
+        if (requestedAmount > currentlyOwed) {
+            return res.status(409).json({ success: false, error: 'The requested payout exceeds your current PKR balance.' });
         }
         const payoutId = `tx-${Date.now()}`;
         const payoutTag = `PAYOUT#${Math.floor(200 + Math.random() * 800)}`;

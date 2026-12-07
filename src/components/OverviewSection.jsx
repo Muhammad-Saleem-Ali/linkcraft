@@ -2,8 +2,9 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { ChevronRight, HelpCircle, MessageCircle, Copy, Check, ExternalLink, X, TrendingUp, BarChart3, Sparkles, Eye, Trash2 } from 'lucide-react';
+import { formatPkr } from '@/utils/currency';
 import { authFetch } from '@/utils/auth';
-import { useEarningsRefresh } from '@/hooks/useEarningsRefresh';
+import { usePageData } from '@/hooks/usePageData';
 import ShowcaseCreatedModal from '@/components/ShowcaseCreatedModal';
 export default function OverviewSection({ showToast }) {
     const [productUrl, setProductUrl] = useState('');
@@ -47,24 +48,20 @@ export default function OverviewSection({ showToast }) {
             const res = await authFetch(`/api/dashboard/chart?range=${encodeURIComponent(activeChartTab)}`, { signal });
             const data = await res.json();
             if (data.success && data.data) {
-                setChartData(data.data);
+                setChartData({ ...data.data, range: activeChartTab });
             }
         }
         catch (err) {
             if (!signal.aborted) console.error('Failed to load chart data:', err);
         }
     }, [activeChartTab]);
-    const refreshOverview = useEarningsRefresh(loadData);
-    useEarningsRefresh(loadChartData);
+    const refreshOverview = usePageData(loadData);
+    usePageData(loadChartData);
     // Fallback structure when chart data is empty or initial
     const defaultChartData = {
-        labels: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
-        maxY: 10,
-        yTicks: [10, 8, 6, 4, 2, 0],
-        series1: { name: 'Views', color: '#0EA5E9', values: [0, 0, 0, 0, 0, 0, 0] },
-        series2: { name: 'Clicks', color: '#06B6D4', values: [0, 0, 0, 0, 0, 0, 0] },
+        labels: [], maxY: 1, yTicks: [], series1: { name: '', color: '#06B6D4', values: [] },
     };
-    const currentData = chartData || defaultChartData;
+    const currentData = chartData?.range === activeChartTab ? chartData : defaultChartData;
     const hasChartData = currentData.series1?.values?.some((v) => v !== 0) ||
         currentData.series2?.values.some((v) => v !== 0);
     // Calculate SVG curve paths dynamically
@@ -561,9 +558,9 @@ export default function OverviewSection({ showToast }) {
               CURRENTLY OWED
             </span>
             <div style={{ fontSize: '2.5rem', fontWeight: 800, letterSpacing: '-0.02em', margin: '0.25rem 0' }}>
-              Rs. {stats?.currentlyOwed !== undefined ? Number(stats.currentlyOwed).toLocaleString() : '0'}
+              {formatPkr(stats?.currentlyOwed)}
             </div>
-            <span style={{ fontSize: '0.8438rem', opacity: 0.85 }}>What we still owe you</span>
+            <span style={{ fontSize: '0.8438rem', opacity: 0.85 }}>{stats?.conversionPending ? 'A previous report is awaiting PKR conversion.' : 'What we still owe you'}</span>
           </div>
 
           <a href="/dashboard" style={{ fontSize: '0.8438rem', fontWeight: 600, color: '#FFFFFF', textDecoration: 'underline' }}>
@@ -576,11 +573,11 @@ export default function OverviewSection({ showToast }) {
             <div>
               <div style={{ fontWeight: 700, fontSize: '0.9375rem', color: '#1E1B4B' }}>Current Period</div>
               <span style={{ fontSize: '0.8125rem', color: (stats?.currentlyOwed > 0) ? '#D97706' : '#6B7280', fontWeight: 600 }}>
-                {stats?.currentlyOwed > 0 ? '⏳ Pending Amazon Settlement' : 'No pending settlements'}
+                {stats?.conversionPending ? 'Awaiting report conversion' : stats?.currentlyOwed > 0 ? '⏳ Pending Amazon Settlement' : 'No pending settlements'}
               </span>
             </div>
             <div style={{ fontSize: '1.125rem', fontWeight: 800, color: '#1E1B4B' }}>
-              Rs. {stats?.currentlyOwed !== undefined ? Number(stats.currentlyOwed).toLocaleString() : '0'}
+              {formatPkr(stats?.currentlyOwed)}
             </div>
           </div>
 
@@ -588,13 +585,13 @@ export default function OverviewSection({ showToast }) {
             <div>
               <span style={{ fontSize: '0.75rem', color: '#6B7280', display: 'block', fontWeight: 500 }}>Lifetime Earnings</span>
               <span style={{ fontSize: '1.0625rem', fontWeight: 800, color: '#1E1B4B' }}>
-                Rs. {stats?.lifetimeEarnings !== undefined ? Number(stats.lifetimeEarnings).toLocaleString() : '0'}
+                {formatPkr(stats?.lifetimeEarnings)}
               </span>
             </div>
             <div style={{ textAlign: 'right' }}>
               <span style={{ fontSize: '0.75rem', color: '#6B7280', display: 'block', fontWeight: 500 }}>Total Paid Out</span>
               <span style={{ fontSize: '1.0625rem', fontWeight: 800, color: '#1E1B4B' }}>
-                Rs. {stats?.totalPaidOut !== undefined ? Number(stats.totalPaidOut).toLocaleString() : '0'}
+                {formatPkr(stats?.totalPaidOut)}
               </span>
             </div>
           </div>
@@ -608,14 +605,14 @@ export default function OverviewSection({ showToast }) {
             <div style={{ fontSize: '2rem', fontWeight: 800, color: '#06B6D4' }}>
               {stats?.views !== undefined ? stats.views : 0}
             </div>
-            <span style={{ fontSize: '0.8125rem', color: '#64748B', fontWeight: 600 }}>Total Views</span>
+            <span style={{ fontSize: '0.8125rem', color: '#64748B', fontWeight: 600 }}>LinkCraft views</span>
           </div>
 
           <div>
             <div style={{ fontSize: '2rem', fontWeight: 800, color: '#10B981' }}>
-              {stats?.clicks !== undefined ? stats.clicks : 0}
+              {stats?.clicks?.toLocaleString() ?? '—'}
             </div>
-            <span style={{ fontSize: '0.8125rem', color: '#64748B', fontWeight: 600 }}>Product Clicks</span>
+            <span style={{ fontSize: '0.8125rem', color: '#64748B', fontWeight: 600 }}>{stats?.clicksSource === 'amazon' ? 'Amazon-reported clicks' : 'Product Clicks'}</span>
           </div>
 
           <div>
@@ -627,11 +624,12 @@ export default function OverviewSection({ showToast }) {
 
           <div>
             <div style={{ fontSize: '2rem', fontWeight: 800, color: '#F59E0B' }}>
-              {stats?.conversion || '0.0%'}
+              {stats?.conversion ?? '—'}
             </div>
-            <span style={{ fontSize: '0.8125rem', color: '#64748B', fontWeight: 600 }}>Conversion Rate</span>
+            <span style={{ fontSize: '0.8125rem', color: '#64748B', fontWeight: 600 }}>{stats?.clicksSource === 'amazon' ? 'Amazon order conversion' : 'Click-through rate'}</span>
           </div>
         </div>
+        {stats?.partialAmazonClicks && <p style={{ color: '#64748B', fontSize: '0.8125rem' }}>Amazon clicks and order conversion cover only reports with a click count.</p>}
       </div>
 
 
@@ -744,11 +742,11 @@ export default function OverviewSection({ showToast }) {
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem' }}>
                   <span>{currentData.series1.name}:</span>
-                  <span style={{ fontWeight: 800 }}>{currentData.series1.values[hoveredPointIndex]}</span>
+                  <span style={{ fontWeight: 800 }}>{activeChartTab === 'Revenue' ? formatPkr(currentData.series1.values[hoveredPointIndex]) : currentData.series1.values[hoveredPointIndex]}</span>
                 </div>
                 {currentData.series2 && (<div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem' }}>
                     <span>{currentData.series2.name}:</span>
-                    <span style={{ fontWeight: 800 }}>{currentData.series2.values[hoveredPointIndex]}</span>
+                    <span style={{ fontWeight: 800 }}>{activeChartTab === 'Revenue' ? formatPkr(currentData.series2.values[hoveredPointIndex]) : currentData.series2.values[hoveredPointIndex]}</span>
                   </div>)}
               </div>)}
 
@@ -768,10 +766,10 @@ export default function OverviewSection({ showToast }) {
             }}>
                 <BarChart3 size={28} color="#94A3B8" style={{ marginBottom: '0.375rem' }}/>
                 <div style={{ fontWeight: 700, fontSize: '0.9375rem', color: '#1E1B4B', marginBottom: '0.25rem' }}>
-                  {activeChartTab === 'Revenue' ? 'No sales or commission recorded' : 'No traffic recorded for this period'}
+                  {activeChartTab === 'Revenue' ? (stats?.conversionPending ? 'Awaiting PKR conversion' : 'No sales or commission recorded') : 'No traffic recorded for this period'}
                 </div>
                 <div style={{ fontSize: '0.8125rem', color: '#64748B' }}>
-                  {activeChartTab === 'Revenue' ? 'Assigned Amazon reports appear here.' : 'Create and share your affiliate tracking links to see live trends here!'}
+                  {activeChartTab === 'Revenue' ? 'Reporting periods appear once their amounts are available in PKR.' : activeChartTab === '7-Day Trends' ? 'Daily counts come from dated LinkCraft clicks. Amazon summaries appear in Monthly.' : 'Traffic will appear when activity is recorded.'}
                 </div>
               </div>)}
 
@@ -821,11 +819,7 @@ export default function OverviewSection({ showToast }) {
           <h4 style={{ fontSize: '1rem', fontWeight: 800, marginBottom: '1rem' }}>Today</h4>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', fontSize: '0.9375rem', fontWeight: 600 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Views</span>
-              <span style={{ fontWeight: 800 }}>{stats?.todayViews ?? 0}</span>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Clicks</span>
+              <span>LinkCraft clicks</span>
               <span style={{ fontWeight: 800 }}>{stats?.todayClicks ?? 0}</span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -839,11 +833,7 @@ export default function OverviewSection({ showToast }) {
           <h4 style={{ fontSize: '1rem', fontWeight: 800, marginBottom: '1rem', color: '#1E1B4B' }}>Last 7 Days</h4>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', fontSize: '0.9375rem', fontWeight: 600 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span style={{ color: '#6B7280' }}>Views</span>
-              <span style={{ fontWeight: 800, color: '#7C00FF' }}>{stats?.last7DaysViews ?? 0}</span>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span style={{ color: '#6B7280' }}>Clicks</span>
+              <span style={{ color: '#6B7280' }}>LinkCraft clicks</span>
               <span style={{ fontWeight: 800, color: '#00C875' }}>{stats?.last7DaysClicks ?? 0}</span>
             </div>
           </div>

@@ -1,6 +1,8 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { authFetch } from '@/utils/auth';
+import TrackingIdFields, { readTrackingIds } from '@/components/TrackingIdFields';
+import { mainTrackingEmail } from '@/utils/mainTrackingAccount';
 
 async function requestIds(endpoint, options) {
     const response = await authFetch(endpoint, options);
@@ -11,18 +13,17 @@ async function requestIds(endpoint, options) {
     return data.trackingIds;
 }
 
-export default function PartnerTrackingIds({ userId, marketplaces = [], showToast }) {
+export default function PartnerTrackingIds({ userId, email, marketplaces = [], showToast }) {
     const [trackingIds, setTrackingIds] = useState(null);
-    const [selectedCountry, setSelectedCountry] = useState('');
-    const [draft, setDraft] = useState(null);
+    const [editing, setEditing] = useState(false);
     const [error, setError] = useState('');
     const [saving, setSaving] = useState(false);
     const [attempt, setAttempt] = useState(0);
     const endpoint = `/api/admin/users/${encodeURIComponent(userId)}/tracking-ids`;
     const activeMarkets = marketplaces.filter(market => market.isActive);
-    const market = activeMarkets.find(item => item.countryCode === selectedCountry) ||
-        activeMarkets.find(item => item.isPrimary) || activeMarkets[0];
-    const currentId = trackingIds?.find(id => id.active && id.countryCode === market?.countryCode)?.tag || '';
+    const current = trackingIds?.filter(id => id.active) || [];
+    const previous = trackingIds?.filter(id => !id.active) || [];
+    const canAssignMain = email?.trim().toLowerCase() === mainTrackingEmail;
 
     useEffect(() => {
         const controller = new AbortController();
@@ -32,18 +33,18 @@ export default function PartnerTrackingIds({ userId, marketplaces = [], showToas
         return () => controller.abort();
     }, [endpoint, attempt]);
 
-    async function save(tag) {
-        if (!market || saving) return;
+    async function save(payload, message) {
+        if (saving) return;
         setSaving(true);
         setError('');
         try {
             const ids = await requestIds(endpoint, {
                 method: 'POST',
-                body: JSON.stringify({ countryCode: market.countryCode, tag }),
+                body: JSON.stringify(payload),
             });
             setTrackingIds(ids);
-            setDraft(null);
-            showToast(tag ? 'Partner tracking ID saved.' : 'The shared marketplace ID is now in use.');
+            setEditing(false);
+            showToast?.(message);
         } catch (err) {
             setError(err.message);
         } finally {
@@ -51,46 +52,75 @@ export default function PartnerTrackingIds({ userId, marketplaces = [], showToas
         }
     }
 
-    const value = draft ?? currentId;
-    const canSave = !saving && value.trim() && value.trim().toLowerCase() !== currentId;
+    function submit(event) {
+        event.preventDefault();
+        const assignments = readTrackingIds(event.currentTarget);
+        if (assignments.some(id => !id.tag)) {
+            setError('Enter a tracking ID for every marketplace.');
+            return;
+        }
+        save({ trackingIds: assignments }, 'Tracking IDs saved.');
+    }
+
     return (
         <section style={{ marginBottom: '1.25rem', padding: '1rem', borderRadius: '14px', background: '#F8FAFC', border: '1px solid #E2E8F0' }}>
             <h4 style={{ margin: 0 }}>Amazon tracking IDs</h4>
             <p style={{ fontSize: '0.8125rem', color: '#475569', margin: '0.375rem 0 0.875rem' }}>
-                Enter an ID issued by Amazon Associates exclusively for this partner. Current and previous IDs identify their earnings in tracking reports.
+                Assign one Amazon Associates ID per marketplace. Main marketplace IDs are reserved for {mainTrackingEmail}.
             </p>
             {error && <p role="alert" style={{ color: '#B91C1C' }}>{error}</p>}
             {trackingIds === null && (error ? (
                 <button className="btn-secondary" type="button" onClick={() => { setError(''); setAttempt(n => n + 1); }}>Retry</button>
             ) : <p role="status">Loading tracking IDs…</p>)}
-            {trackingIds && (market ? (
-                <form onSubmit={event => { event.preventDefault(); if (canSave) save(value.trim()); }}>
-                    <label style={{ display: 'block', fontSize: '0.8125rem', marginBottom: '0.625rem' }}>
-                        Marketplace
-                        <select className="input-field" value={market.countryCode} disabled={saving}
-                            onChange={event => { setSelectedCountry(event.target.value); setDraft(null); setError(''); }}>
-                            {activeMarkets.map(item => <option key={item.countryCode} value={item.countryCode}>{item.countryName}</option>)}
-                        </select>
-                    </label>
-                    <label style={{ display: 'block', fontSize: '0.8125rem' }}>
-                        Partner tracking ID
-                        <input className="input-field" value={value} disabled={saving} placeholder="Enter Amazon tracking ID"
-                            autoCapitalize="none" spellCheck={false} onChange={event => setDraft(event.target.value)}/>
-                    </label>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginTop: '0.625rem' }}>
-                        <button className="btn-primary" type="submit" disabled={!canSave}>
-                            {saving ? 'Saving…' : 'Save ID'}
+            {trackingIds && (
+                <>
+                    {current.length ? (
+                        <ul aria-label="Current tracking IDs" style={{ listStyle: 'none', margin: '0 0 0.75rem', padding: 0 }}>
+                            {current.map(id => (
+                                <li key={id.tag} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', padding: '0.5rem 0', borderBottom: '1px solid #E2E8F0' }}>
+                                    <span><strong>{id.countryCode}</strong> · <code style={{ overflowWrap: 'anywhere' }}>{id.tag}</code></span>
+                                    {!editing && activeMarkets.some(market => market.countryCode === id.countryCode) && (
+                                        <button type="button" className="btn btn-secondary" style={{ padding: '0.25rem 0.5rem' }} disabled={saving}
+                                            aria-label={`Stop using this tracking ID for ${id.countryCode}`}
+                                            onClick={() => save({ countryCode: id.countryCode, tag: '' }, `Tracking ID removed from new ${id.countryCode} links.`)}>
+                                            Stop using ID
+                                        </button>
+                                    )}
+                                </li>
+                            ))}
+                        </ul>
+                    ) : <p>No dedicated tracking IDs assigned.</p>}
+                    {previous.length > 0 && (
+                        <details style={{ marginBottom: '0.875rem', fontSize: '0.8125rem' }}>
+                            <summary>Previous tracking IDs ({previous.length})</summary>
+                            <ul style={{ paddingLeft: '1.25rem' }}>
+                                {previous.map(id => <li key={id.tag}>{id.countryCode} · <code>{id.tag}</code></li>)}
+                            </ul>
+                        </details>
+                    )}
+                    {canAssignMain && !editing && marketplaces.length > 0 && (
+                        <div style={{ marginBottom: '0.75rem' }}>
+                            <p>Assigning all main IDs replaces this account’s current marketplace IDs. Earlier shared earnings keep their original attribution.</p>
+                            <button type="button" className="btn-secondary" disabled={saving}
+                                onClick={() => save({ assignAllMainIds: true }, 'Main marketplace tracking IDs assigned.')}>
+                                Assign all main tracking IDs
+                            </button>
+                        </div>
+                    )}
+                    {activeMarkets.length === 0 ? <p>Activate a marketplace in Amazon Tags to assign a tracking ID.</p> : editing ? (
+                        <form onSubmit={submit}>
+                            <TrackingIdFields marketplaces={activeMarkets} assignedIds={current} disabled={saving} />
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginTop: '0.75rem' }}>
+                                <button className="btn btn-primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save tracking IDs'}</button>
+                                <button className="btn btn-secondary" type="button" disabled={saving} onClick={() => { setError(''); setEditing(false); }}>Cancel</button>
+                            </div>
+                        </form>
+                    ) : (
+                        <button className="btn btn-primary" type="button" disabled={saving} onClick={() => { setError(''); setEditing(true); }}>
+                            Assign tracking IDs
                         </button>
-                        {currentId && <button type="button" className="btn-secondary" disabled={saving} onClick={() => save('')}>Use shared marketplace ID</button>}
-                    </div>
-                </form>
-            ) : <p>Activate a marketplace in Amazon Tags to configure a tracking ID.</p>)}
-            {trackingIds?.length > 0 && (
-                <ul aria-label="Assigned tracking IDs" style={{ display: 'grid', gap: '0.25rem', paddingLeft: '1.25rem', marginBottom: 0, fontSize: '0.8125rem' }}>
-                    {trackingIds.map(id => (
-                        <li key={id.tag}><strong>{id.tag}</strong> · {id.countryCode} · {id.active ? 'Current' : 'Previous'}</li>
-                    ))}
-                </ul>
+                    )}
+                </>
             )}
         </section>
     );

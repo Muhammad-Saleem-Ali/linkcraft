@@ -12,6 +12,7 @@ model User {
   name             String            @map("name")
   email            String            @unique @map("email")
   passwordHash     String            @map("password_hash")
+  sessionVersion   Int               @default(0) @map("session_version")
   phone            String?           @default("") @map("phone")
   role             String            @default("partner") @map("role")
   status           String            @default("active") @map("status")
@@ -40,11 +41,12 @@ model User {
 }
 
 model PartnerAmazonTrackingId {
-  tag         String  @id
-  userId      String? @map("user_id")
-  countryCode String? @map("country_code")
-  active      Boolean @default(false)
-  user        User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+  tag               String    @id
+  userId            String?   @map("user_id")
+  countryCode       String?   @map("country_code")
+  active            Boolean   @default(false)
+  platformClaimedAt DateTime? @map("platform_claimed_at") @db.Timestamptz(6)
+  user              User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
 
   @@map("partner_amazon_tracking_ids")
 }
@@ -105,6 +107,14 @@ model EarningsReport {
   orderedCount     Int            @default(1) @map("ordered_count")
   shippedCount     Int            @default(1) @map("shipped_count")
   returnedCount    Int            @default(0) @map("returned_count")
+  reportedClicks   Int?           @map("reported_clicks")
+  sourceCurrency   String?        @map("source_currency") @db.VarChar(3)
+  pkrPerUnit       Decimal?       @map("pkr_per_unit") @db.Decimal(14, 6)
+  rateDate         DateTime?      @map("rate_date") @db.Date
+  rateSource       String?        @map("rate_source") @db.VarChar(50)
+  grossEarningsAmount Decimal?    @map("gross_earnings_amount") @db.Decimal(12, 2)
+  returnedEarningsAmount Decimal? @map("returned_earnings_amount") @db.Decimal(12, 2)
+  returnedRevenueAmount Decimal?  @map("returned_revenue_amount") @db.Decimal(12, 2)
   revenueAmount    Decimal        @default(0.00) @map("revenue_amount") @db.Decimal(12, 2)
   commissionAmount Decimal        @default(0.00) @map("commission_amount") @db.Decimal(12, 2)
   status           String         @default("active") @map("status")

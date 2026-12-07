@@ -1,5 +1,6 @@
 'use client';
 import React from 'react';
+import { formatPkr } from '@/utils/currency';
 import { Users, Link2, AlertCircle, CheckCircle2, Clock, ArrowRight, Award, Sparkles } from 'lucide-react';
 export default function AdminOverviewTab({ metrics, topPartners, onNavigateTab, showToast, }) {
     if (!metrics) {
@@ -33,7 +34,7 @@ export default function AdminOverviewTab({ metrics, topPartners, onNavigateTab, 
               <span style={{ fontSize: '0.8125rem', color: '#B45309' }}>
                 {metrics.pendingAffiliates > 0 && `${metrics.pendingAffiliates} pending partner approval${metrics.pendingAffiliates > 1 ? 's' : ''}`}
                 {metrics.pendingAffiliates > 0 && metrics.pendingPayoutsCount > 0 && ' • '}
-                {metrics.pendingPayoutsCount > 0 && `${metrics.pendingPayoutsCount} payout request (Rs. ${metrics.pendingPayoutsAmount.toLocaleString()}) ready for processing`}
+                {metrics.pendingPayoutsCount > 0 && `${metrics.pendingPayoutsCount} payout request (${formatPkr(metrics.pendingPayoutsAmount)}) ready for review`}
               </span>
             </div>
           </div>
@@ -112,11 +113,11 @@ export default function AdminOverviewTab({ metrics, topPartners, onNavigateTab, 
           </div>
 
           <div style={{ fontSize: '2.25rem', fontWeight: 900, color: '#D97706', letterSpacing: '-0.02em', lineHeight: 1.1 }}>
-            Rs. {metrics.totalCurrentlyOwed.toLocaleString()}
+            {formatPkr(metrics.totalCurrentlyOwed)}
           </div>
 
           <div style={{ marginTop: '1rem', paddingTop: '0.875rem', borderTop: '1px solid #F1F5F9', fontSize: '0.75rem', color: '#64748B' }}>
-            <span>Unpaid affiliate commissions across network</span>
+            <span>{metrics.conversionPending ? 'Import the original reports with their exchange rates to complete the PKR balance.' : 'Unpaid affiliate commissions across network'}</span>
           </div>
         </div>
 
@@ -132,11 +133,11 @@ export default function AdminOverviewTab({ metrics, topPartners, onNavigateTab, 
           </div>
 
           <div style={{ fontSize: '2.25rem', fontWeight: 900, color: '#059669', letterSpacing: '-0.02em', lineHeight: 1.1 }}>
-            Rs. {metrics.totalPaidOut.toLocaleString()}
+            {formatPkr(metrics.totalPaidOut)}
           </div>
 
           <div style={{ marginTop: '1rem', paddingTop: '0.875rem', borderTop: '1px solid #F1F5F9', fontSize: '0.75rem', color: '#64748B' }}>
-            <span>Lifetime: <strong>Rs. {metrics.totalLifetimeEarnings.toLocaleString()}</strong></span>
+            <span>Lifetime earnings <strong>{formatPkr(metrics.totalLifetimeEarnings)}</strong></span>
           </div>
         </div>
       </div>
@@ -208,10 +209,10 @@ export default function AdminOverviewTab({ metrics, topPartners, onNavigateTab, 
 
                 <div style={{ textAlign: 'right' }}>
                   <span style={{ fontSize: '0.9375rem', fontWeight: 800, color: '#10B981', display: 'block' }}>
-                    Rs. {partner.lifetimeEarnings.toLocaleString()}
+                    {formatPkr(partner.lifetimeEarnings)}
                   </span>
                   <span style={{ fontSize: '0.75rem', color: '#F59E0B', fontWeight: 600 }}>
-                    Rs. {partner.currentlyOwed.toLocaleString()} due
+                    {partner.currentlyOwed == null ? 'Awaiting conversion' : `${formatPkr(partner.currentlyOwed)} due`}
                   </span>
                 </div>
               </div>))

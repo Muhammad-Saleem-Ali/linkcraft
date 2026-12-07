@@ -6,39 +6,41 @@ export async function seedDatabase() {
     const client = await pool.connect();
     try {
         await client.query('BEGIN');
-        const adminPasswordHash = await bcrypt.hash('admin123', 10);
-
-        // Seed Admin User if not already present
-        await client.query(`
-          INSERT INTO users (
-            id, name, email, password_hash, phone, role, status,
-            commission_rate, currently_owed, lifetime_earnings, total_paid_out,
-            bank_name, account_title, iban, store_slug, is_page_live, two_factor_enabled
-          ) VALUES (
-            'usr_admin',
-            'Platform Admin',
-            'admin@ilearner.dev',
-            $1,
-            '+1 800 555 0199',
-            'admin',
-            'active',
-            1.00,
-            0.00,
-            0.00,
-            0.00,
-            'State Bank',
-            'Platform Admin LLC',
-            'PK36SCBL0000001123456701',
-            'admin',
-            true,
-            true
-          )
-          ON CONFLICT (id) DO NOTHING;
-        `, [adminPasswordHash]);
+        const { rows: [existing] } = await client.query(`SELECT
+            EXISTS (SELECT 1 FROM users WHERE id = 'usr_admin') AS has_admin,
+            EXISTS (SELECT 1 FROM amazon_tags) AS has_tags`);
+        if (!existing.has_admin) {
+            const adminPasswordHash = await bcrypt.hash('admin123', 10);
+            await client.query(`
+              INSERT INTO users (
+                id, name, email, password_hash, phone, role, status,
+                commission_rate, currently_owed, lifetime_earnings, total_paid_out,
+                bank_name, account_title, iban, store_slug, is_page_live, two_factor_enabled
+              ) VALUES (
+                'usr_admin',
+                'Platform Admin',
+                'admin@ilearner.dev',
+                $1,
+                '+1 800 555 0199',
+                'admin',
+                'active',
+                1.00,
+                0.00,
+                0.00,
+                0.00,
+                'State Bank',
+                'Platform Admin LLC',
+                'PK36SCBL0000001123456701',
+                'admin',
+                true,
+                true
+              )
+              ON CONFLICT (id) DO NOTHING;
+            `, [adminPasswordHash]);
+        }
 
         // Seed Default Amazon Tags if not already present
-        const existingTags = await client.query('SELECT COUNT(*)::int as count FROM amazon_tags');
-        if (existingTags.rows[0].count === 0) {
+        if (!existing.has_tags) {
             console.log('Seeding initial Amazon Associate tags into amazon_tags table...');
             const defaultTags = [
                 {

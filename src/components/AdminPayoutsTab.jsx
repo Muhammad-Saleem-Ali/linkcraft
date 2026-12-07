@@ -1,4 +1,5 @@
 'use client';
+import { formatPkr } from '@/utils/currency';
 import React, { useState } from 'react';
 import { X, Building } from 'lucide-react';
 export default function AdminPayoutsTab({ payouts, onProcessPayout, showToast, }) {
@@ -21,7 +22,7 @@ export default function AdminPayoutsTab({ payouts, onProcessPayout, showToast, }
         setIsSubmitting(true);
         try {
             await onProcessPayout(processingPayout.id, receiptTitle);
-            showToast(`Payout ${processingPayout.payoutTag} of Rs. ${processingPayout.amount.toLocaleString()} marked as paid!`);
+            showToast(`Payout ${processingPayout.payoutTag} of ${formatPkr(processingPayout.amount)} marked as paid!`);
             setProcessingPayout(null);
         }
         catch (err) {
@@ -134,7 +135,7 @@ export default function AdminPayoutsTab({ payouts, onProcessPayout, showToast, }
 
                   {/* Amount */}
                   <td style={{ padding: '1rem 0.75rem', textAlign: 'right', fontWeight: 900, color: '#0F172A', fontSize: '1.0625rem' }}>
-                    Rs. {tx.amount.toLocaleString()}
+                    {formatPkr(tx.amount)}
                   </td>
 
                   {/* Status Badge */}
@@ -208,7 +209,7 @@ export default function AdminPayoutsTab({ payouts, onProcessPayout, showToast, }
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', paddingTop: '0.5rem', borderTop: '1px solid #E2E8F0', fontSize: '1.125rem' }}>
                 <span style={{ fontWeight: 700, color: '#0F172A' }}>Amount to Transfer:</span>
-                <span style={{ fontWeight: 900, color: '#10B981' }}>Rs. {processingPayout.amount.toLocaleString()}</span>
+                <span style={{ fontWeight: 900, color: '#10B981' }}>{formatPkr(processingPayout.amount)}</span>
               </div>
             </div>
 

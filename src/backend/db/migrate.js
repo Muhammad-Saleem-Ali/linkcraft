@@ -30,6 +30,8 @@ export async function runMigrations() {
         updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
       );
     `);
+        // Existing tokens belong to version zero until an administrator resets the password.
+        await client.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 0');
         // 2. Affiliate Links Table
         await client.query(`
       CREATE TABLE IF NOT EXISTS affiliate_links (
@@ -90,7 +92,15 @@ export async function runMigrations() {
         // Existing Prisma-managed tables required a user even for unassigned Amazon earnings.
         await client.query(`ALTER TABLE earnings_reports
             ALTER COLUMN user_id DROP NOT NULL,
-            ADD COLUMN IF NOT EXISTS import_key TEXT`);
+            ADD COLUMN IF NOT EXISTS import_key TEXT,
+            ADD COLUMN IF NOT EXISTS source_currency VARCHAR(3),
+            ADD COLUMN IF NOT EXISTS pkr_per_unit NUMERIC(14,6),
+            ADD COLUMN IF NOT EXISTS rate_date DATE,
+            ADD COLUMN IF NOT EXISTS rate_source VARCHAR(50),
+            ADD COLUMN IF NOT EXISTS reported_clicks INTEGER,
+            ADD COLUMN IF NOT EXISTS gross_earnings_amount NUMERIC(12,2),
+            ADD COLUMN IF NOT EXISTS returned_earnings_amount NUMERIC(12,2),
+            ADD COLUMN IF NOT EXISTS returned_revenue_amount NUMERIC(12,2)`);
         await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS earnings_reports_import_key_key
             ON earnings_reports(import_key)`);
         // 5. Payouts Table
@@ -154,7 +164,7 @@ export async function runMigrations() {
       );
     `);
         // A tag keeps the same owner for historical reports, even after the partner rotates it.
-        // Shared marketplace IDs use the same unique namespace and have no partner.
+        // A marketplace tag can move from shared use to a single partner.
         await client.query(`CREATE TABLE IF NOT EXISTS partner_amazon_tracking_ids (
             tag TEXT PRIMARY KEY CHECK (tag = LOWER(TRIM(tag)) AND tag <> ''),
             user_id VARCHAR(50) REFERENCES users(id) ON DELETE SET NULL,
@@ -164,6 +174,9 @@ export async function runMigrations() {
         )`);
         await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_partner_amazon_tracking_active
             ON partner_amazon_tracking_ids(user_id, country_code) WHERE active AND user_id IS NOT NULL`);
+        await client.query(`ALTER TABLE partner_amazon_tracking_ids
+            ADD COLUMN IF NOT EXISTS platform_claimed_at TIMESTAMPTZ
+            CHECK (platform_claimed_at IS NULL OR country_code IS NOT NULL)`);
         await reserveSharedTrackingIds(client);
         // Create helpful indices
         await client.query(`CREATE INDEX IF NOT EXISTS idx_amazon_tags_code ON amazon_tags(country_code);`);

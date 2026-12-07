@@ -4,41 +4,41 @@ import Link from 'next/link';
 import { logout } from '../utils/auth.js';
 import { ShieldCheck, LayoutDashboard, Users, FileBarChart, CreditCard, Link2, Tag, LogOut, ChevronDown, RefreshCw, ExternalLink } from 'lucide-react';
 export default function AdminHeader({ activeTab, setActiveTab, onRefresh, pendingApprovals = 0, pendingPayouts = 0, }) {
-    const [isMenuOpen, setIsMenuOpen] = useState(false);
-    const dropdownRef = useRef(null);
-    const tabs = [
-        { id: 'overview', label: 'Platform Overview', icon: LayoutDashboard },
-        { id: 'tags', label: 'Amazon Tags', icon: Tag },
-        { id: 'users', label: 'Affiliates Management', icon: Users, badge: pendingApprovals > 0 ? pendingApprovals : undefined },
-        { id: 'reports', label: 'Reports & Revenue', icon: FileBarChart },
-        { id: 'payouts', label: 'Payout Approvals', icon: CreditCard, badge: pendingPayouts > 0 ? pendingPayouts : undefined },
-        { id: 'links', label: 'Links Audit', icon: Link2 },
-    ];
-    useEffect(() => {
-        const handleClickOutside = (event) => {
-            if (dropdownRef.current && !dropdownRef.current.contains(event.target)) {
-                setIsMenuOpen(false);
-            }
-        };
-        document.addEventListener('mousedown', handleClickOutside);
-        return () => document.removeEventListener('mousedown', handleClickOutside);
-    }, []);
-    return (<header style={{ width: '100%', position: 'sticky', top: 0, zIndex: 100 }}>
-      {/* Top Bar */}
-      <div style={{
-            height: '64px',
-            backgroundColor: '#090D16',
-            color: '#FFFFFF',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '0 2rem',
-            borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
-        }}>
-        {/* Brand Logo & Admin Badge */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-          <Link href="/admin" style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', textDecoration: 'none' }}>
-            <div style={{
+  const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const dropdownRef = useRef(null);
+  const tabs = [
+    { id: 'overview', label: 'Platform Overview', icon: LayoutDashboard },
+    { id: 'tags', label: 'Amazon Tags', icon: Tag },
+    { id: 'users', label: 'Affiliates Management', icon: Users, badge: pendingApprovals > 0 ? pendingApprovals : undefined },
+    { id: 'reports', label: 'Reports & Revenue', icon: FileBarChart },
+    { id: 'payouts', label: 'Payout Approvals', icon: CreditCard, badge: pendingPayouts > 0 ? pendingPayouts : undefined },
+    { id: 'links', label: 'Links Audit', icon: Link2 },
+  ];
+  useEffect(() => {
+    const handleClickOutside = (event) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(event.target)) {
+        setIsMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+  return (<header style={{ width: '100%', position: 'sticky', top: 0, zIndex: 100 }}>
+    {/* Top Bar */}
+    <div style={{
+      height: '64px',
+      backgroundColor: '#090D16',
+      color: '#FFFFFF',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      padding: '0 2rem',
+      borderBottom: '1px solid rgba(255, 255, 255, 0.99)',
+    }}>
+      {/* Brand Logo & Admin Badge */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+        <Link href="/admin" style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', textDecoration: 'none' }}>
+          <div style={{
             width: '38px',
             height: '38px',
             borderRadius: '12px',
@@ -47,65 +47,65 @@ export default function AdminHeader({ activeTab, setActiveTab, onRefresh, pendin
             alignItems: 'center',
             justifyContent: 'center',
             boxShadow: '0 4px 14px rgba(99, 102, 241, 0.4)',
-        }}>
-              <ShieldCheck size={20} color="#FFFFFF"/>
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                <span style={{ fontSize: '1.25rem', fontWeight: 800, letterSpacing: '-0.02em', color: '#FFFFFF', lineHeight: 1.1 }}>
-                  LinkCraft
-                </span>
-                <span style={{
-            fontSize: '0.6875rem',
-            fontWeight: 800,
-            letterSpacing: '0.06em',
-            textTransform: 'uppercase',
-            backgroundColor: 'rgba(99, 102, 241, 0.25)',
-            color: '#818CF8',
-            padding: '0.15rem 0.5rem',
-            borderRadius: '99px',
-            border: '1px solid rgba(129, 140, 248, 0.35)',
-        }}>
-                  Admin Portal
-                </span>
-              </div>
-              <span style={{ fontSize: '0.6875rem', color: '#94A3B8', fontWeight: 600 }}>
-                Amazon Associate Master Controller
+          }}>
+            <ShieldCheck size={20} color="#FFFFFF" />
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <span style={{ fontSize: '1.25rem', fontWeight: 800, letterSpacing: '-0.02em', color: '#FFFFFF', lineHeight: 1.1 }}>
+                LinkCraft
+              </span>
+              <span style={{
+                fontSize: '0.6875rem',
+                fontWeight: 800,
+                letterSpacing: '0.06em',
+                textTransform: 'uppercase',
+                backgroundColor: 'rgba(99, 102, 241, 0.25)',
+                color: '#818CF8',
+                padding: '0.15rem 0.5rem',
+                borderRadius: '99px',
+                border: '1px solid rgba(129, 140, 248, 0.35)',
+              }}>
+                Admin Portal
               </span>
             </div>
-          </Link>
-        </div>
+            <span style={{ fontSize: '0.6875rem', color: '#94A3B8', fontWeight: 600 }}>
+              Amazon Associate Master Controller
+            </span>
+          </div>
+        </Link>
+      </div>
 
-        {/* Right Actions */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.875rem' }} ref={dropdownRef}>
-          {onRefresh && (<button onClick={onRefresh} style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.375rem',
-                backgroundColor: 'rgba(255, 255, 255, 0.08)',
-                color: '#E2E8F0',
-                border: '1px solid rgba(255, 255, 255, 0.12)',
-                padding: '0.375rem 0.75rem',
-                borderRadius: '99px',
-                fontSize: '0.8125rem',
-                fontWeight: 600,
-                cursor: 'pointer',
-            }} title="Refresh Platform Data">
-              <RefreshCw size={14}/>
-              <span>Refresh</span>
-            </button>)}
+      {/* Right Actions */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: '0.875rem' }} ref={dropdownRef}>
+        {onRefresh && (<button onClick={onRefresh} style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '0.375rem',
+          backgroundColor: 'rgba(255, 255, 255, 0.08)',
+          color: '#E2E8F0',
+          border: '1px solid rgba(255, 255, 255, 0.12)',
+          padding: '0.375rem 0.75rem',
+          borderRadius: '99px',
+          fontSize: '0.8125rem',
+          fontWeight: 600,
+          cursor: 'pointer',
+        }} title="Refresh Platform Data">
+          <RefreshCw size={14} />
+          <span>Refresh</span>
+        </button>)}
 
-          {/* Admin User Trigger */}
-          <div onClick={() => setIsMenuOpen(!isMenuOpen)} style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.5rem',
-            backgroundColor: isMenuOpen ? 'rgba(255, 255, 255, 0.2)' : 'rgba(255, 255, 255, 0.08)',
-            padding: '0.3125rem 0.75rem 0.3125rem 0.3125rem',
-            borderRadius: '99px',
-            cursor: 'pointer',
+        {/* Admin User Trigger */}
+        <div onClick={() => setIsMenuOpen(!isMenuOpen)} style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '0.5rem',
+          backgroundColor: isMenuOpen ? 'rgba(255, 255, 255, 0.2)' : 'rgba(255, 255, 255, 0.08)',
+          padding: '0.3125rem 0.75rem 0.3125rem 0.3125rem',
+          borderRadius: '99px',
+          cursor: 'pointer',
         }}>
-            <div style={{
+          <div style={{
             width: '28px',
             height: '28px',
             borderRadius: '50%',
@@ -116,105 +116,105 @@ export default function AdminHeader({ activeTab, setActiveTab, onRefresh, pendin
             justifyContent: 'center',
             fontWeight: 800,
             fontSize: '0.8125rem',
+          }}>
+            A
+          </div>
+          <span style={{ fontSize: '0.875rem', fontWeight: 600, color: '#FFFFFF' }}>Admin</span>
+          <ChevronDown size={14} color="#94A3B8" style={{ transform: isMenuOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }} />
+        </div>
+
+        {/* Dropdown Menu */}
+        {isMenuOpen && (<div className="animate-fade-in" style={{
+          position: 'absolute',
+          top: 'calc(100% + 8px)',
+          right: '2rem',
+          width: '220px',
+          backgroundColor: '#FFFFFF',
+          borderRadius: '16px',
+          boxShadow: '0 12px 32px rgba(15, 23, 42, 0.15)',
+          border: '1px solid #E2E8F0',
+          padding: '0.5rem',
+          zIndex: 1000,
         }}>
-              A
-            </div>
-            <span style={{ fontSize: '0.875rem', fontWeight: 600, color: '#FFFFFF' }}>Admin</span>
-            <ChevronDown size={14} color="#94A3B8" style={{ transform: isMenuOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }}/>
+          <div style={{ padding: '0.5rem 0.75rem', borderBottom: '1px solid #F1F5F9', marginBottom: '0.375rem' }}>
+            <span style={{ fontSize: '0.75rem', color: '#64748B', display: 'block' }}>Signed in as Superadmin</span>
+            <span style={{ fontSize: '0.875rem', fontWeight: 700, color: '#0F172A' }}>admin@ilearner.dev</span>
           </div>
 
-          {/* Dropdown Menu */}
-          {isMenuOpen && (<div className="animate-fade-in" style={{
-                position: 'absolute',
-                top: 'calc(100% + 8px)',
-                right: '2rem',
-                width: '220px',
-                backgroundColor: '#FFFFFF',
-                borderRadius: '16px',
-                boxShadow: '0 12px 32px rgba(15, 23, 42, 0.15)',
-                border: '1px solid #E2E8F0',
-                padding: '0.5rem',
-                zIndex: 1000,
-            }}>
-              <div style={{ padding: '0.5rem 0.75rem', borderBottom: '1px solid #F1F5F9', marginBottom: '0.375rem' }}>
-                <span style={{ fontSize: '0.75rem', color: '#64748B', display: 'block' }}>Signed in as Superadmin</span>
-                <span style={{ fontSize: '0.875rem', fontWeight: 700, color: '#0F172A' }}>admin@ilearner.dev</span>
-              </div>
-
-              <button onClick={() => {
-                setIsMenuOpen(false);
-                logout();
-            }} style={{
-                width: '100%',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.75rem',
-                padding: '0.625rem 0.875rem',
-                borderRadius: '10px',
-                border: 'none',
-                backgroundColor: 'transparent',
-                color: '#EF4444',
-                fontWeight: 700,
-                fontSize: '0.875rem',
-                cursor: 'pointer',
-                textAlign: 'left',
-            }} onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = '#FEF2F2')} onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}>
-                <LogOut size={18} color="#EF4444"/>
-                <span>Logout</span>
-              </button>
-            </div>)}
-        </div>
-      </div>
-
-      {/* Sub-Navigation Tabs */}
-      <div style={{
-            backgroundColor: '#FFFFFF',
-            borderBottom: '1px solid #E2E8F0',
-            padding: '0 2rem',
+          <button onClick={() => {
+            setIsMenuOpen(false);
+            logout();
+          }} style={{
+            width: '100%',
             display: 'flex',
-            gap: '2rem',
-            overflowX: 'auto',
-        }}>
-        {tabs.map((tab) => {
-            const isActive = activeTab === tab.id;
-            const Icon = tab.icon;
-            return (<button key={tab.id} onClick={() => setActiveTab(tab.id)} style={{
-                    padding: '0.9375rem 0',
-                    border: 'none',
-                    backgroundColor: 'transparent',
-                    fontSize: '0.9375rem',
-                    fontWeight: isActive ? 700 : 600,
-                    color: isActive ? '#6366F1' : '#64748B',
-                    cursor: 'pointer',
-                    position: 'relative',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '0.5rem',
-                    whiteSpace: 'nowrap',
-                }}>
-              <Icon size={16} color={isActive ? '#6366F1' : '#94A3B8'}/>
-              <span>{tab.label}</span>
-              {tab.badge !== undefined && (<span style={{
-                        backgroundColor: '#EF4444',
-                        color: '#FFFFFF',
-                        fontSize: '0.6875rem',
-                        fontWeight: 800,
-                        padding: '0.1rem 0.45rem',
-                        borderRadius: '99px',
-                    }}>
-                  {tab.badge}
-                </span>)}
-              {isActive && (<div style={{
-                        position: 'absolute',
-                        bottom: 0,
-                        left: 0,
-                        right: 0,
-                        height: '3px',
-                        backgroundColor: '#6366F1',
-                        borderRadius: '3px 3px 0 0',
-                    }}/>)}
-            </button>);
-        })}
+            alignItems: 'center',
+            gap: '0.75rem',
+            padding: '0.625rem 0.875rem',
+            borderRadius: '10px',
+            border: 'none',
+            backgroundColor: 'transparent',
+            color: '#EF4444',
+            fontWeight: 700,
+            fontSize: '0.875rem',
+            cursor: 'pointer',
+            textAlign: 'left',
+          }} onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = '#FEF2F2')} onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}>
+            <LogOut size={18} color="#EF4444" />
+            <span>Logout</span>
+          </button>
+        </div>)}
       </div>
-    </header>);
+    </div>
+
+    {/* Sub-Navigation Tabs */}
+    <div style={{
+      backgroundColor: '#FFFFFF',
+      borderBottom: '1px solid #E2E8F0',
+      padding: '0 2rem',
+      display: 'flex',
+      gap: '2rem',
+      overflowX: 'auto',
+    }}>
+      {tabs.map((tab) => {
+        const isActive = activeTab === tab.id;
+        const Icon = tab.icon;
+        return (<button key={tab.id} onClick={() => setActiveTab(tab.id)} style={{
+          padding: '0.9375rem 0',
+          border: 'none',
+          backgroundColor: 'transparent',
+          fontSize: '0.9375rem',
+          fontWeight: isActive ? 700 : 600,
+          color: isActive ? '#6366F1' : '#64748B',
+          cursor: 'pointer',
+          position: 'relative',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '0.5rem',
+          whiteSpace: 'nowrap',
+        }}>
+          <Icon size={16} color={isActive ? '#6366F1' : '#94A3B8'} />
+          <span>{tab.label}</span>
+          {tab.badge !== undefined && (<span style={{
+            backgroundColor: '#EF4444',
+            color: '#FFFFFF',
+            fontSize: '0.6875rem',
+            fontWeight: 800,
+            padding: '0.1rem 0.45rem',
+            borderRadius: '99px',
+          }}>
+            {tab.badge}
+          </span>)}
+          {isActive && (<div style={{
+            position: 'absolute',
+            bottom: 0,
+            left: 0,
+            right: 0,
+            height: '3px',
+            backgroundColor: '#6366F1',
+            borderRadius: '3px 3px 0 0',
+          }} />)}
+        </button>);
+      })}
+    </div>
+  </header>);
 }

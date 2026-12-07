@@ -6,11 +6,12 @@ import Header from '@/components/Header';
 import Toast from '@/components/Toast';
 import ShowcaseCreatedModal from '@/components/ShowcaseCreatedModal';
 import { MessageCircle, ArrowRight, Copy, Sparkles, Eye, X, Zap, Search, HelpCircle, ExternalLink, Globe } from 'lucide-react';
-import { getAuthToken, getCurrentUser, authFetch, logout } from '@/utils/auth';
+import { getAuthToken, getCurrentUser, authFetch, fetchSessionUser, logout } from '@/utils/auth';
 import { detectMarketplace, MARKETPLACE_LIST } from '@/utils/amazon';
 
 export default function CreateAffiliateLinkPage() {
     const router = useRouter();
+    const [user, setUser] = useState(null);
     const [isVerifying, setIsVerifying] = useState(true);
 
     useEffect(() => {
@@ -24,33 +25,19 @@ export default function CreateAffiliateLinkPage() {
             logout('suspended');
             return;
         }
-        authFetch('/api/auth/me')
-            .then(res => {
-                if (res.status === 403) {
-                    logout('suspended');
-                    return;
-                }
-                if (!res.ok) {
-                    logout('expired');
-                    return;
-                }
-                return res.json();
-            })
-            .then(data => {
-                if (data && data.success && data.user) {
-                    if (data.user.status === 'suspended') {
-                        logout('suspended');
-                        return;
-                    }
+        fetchSessionUser()
+            .then(user => {
+                if (user) {
+                    setUser(user);
                     setIsVerifying(false);
-                } else {
+                } else if (getAuthToken() === token) {
                     logout();
                 }
             })
-            .catch(() => logout());
+            .catch(() => { if (getAuthToken() === token) logout(); });
     }, [router]);
     const [amazonUrl, setAmazonUrl] = useState('');
-    const [selectedCountry, setSelectedCountry] = useState('🇺🇸');
+    const [selectedCountry, setSelectedCountry] = useState('US');
     const [detectedInfo, setDetectedInfo] = useState(null);
     const [customSlug, setCustomSlug] = useState('');
     const [showCustomSlug, setShowCustomSlug] = useState(false);
@@ -78,7 +65,7 @@ export default function CreateAffiliateLinkPage() {
     const primaryMarketplaces = marketplaceList.filter(m => primaryCodes.includes(m.code));
 
     // Handle real-time detection as user pastes or types any Amazon link
-    const handleUrlChange = (value) => {
+    const handleUrlChange = (value, countryCode = selectedCountry) => {
         setAmazonUrl(value);
         const trimmed = value.trim();
         if (!trimmed) {
@@ -107,21 +94,25 @@ export default function CreateAffiliateLinkPage() {
         if (isAsin) {
             setDetectedInfo({
                 type: 'asin',
-                message: `Product ASIN (${trimmed.toUpperCase()}) detected • Target marketplace: ${selectedCountry}`,
+                message: `Product ASIN ${trimmed.toUpperCase()} will use the ${countryCode} marketplace.`,
             });
             return;
         }
 
         // Detect marketplace from URL domain
-        const market = detectMarketplace(trimmed);
+        const market = detectMarketplace(trimmed, marketplaceList);
         if (market) {
-            setSelectedCountry(market.flag);
+            setSelectedCountry(market.code);
             setDetectedInfo({
                 type: 'detected',
                 market,
                 message: `Auto-Detected: ${market.flag} ${market.name} (${market.domain.replace('www.', '')}) • Currency: ${market.currencySymbol} • Auto Affiliate Tag Attached`,
             });
         }
+    };
+    const selectMarketplace = (code) => {
+        setSelectedCountry(code);
+        if (amazonUrl) handleUrlChange(amazonUrl, code);
     };
     const [linksList, setLinksList] = useState([]);
     const showToast = (msg) => {
@@ -188,8 +179,11 @@ export default function CreateAffiliateLinkPage() {
         }
     };
     const handleWhatsAppCreate = () => {
-        const defaultMsg = amazonUrl
-            ? `Hi LinkCraft, please generate an affiliate link and showcase page for: ${amazonUrl}`
+        const productUrl = detectedInfo?.type === 'asin'
+            ? `https://${detectMarketplace(selectedCountry, marketplaceList).domain}/dp/${amazonUrl.trim()}`
+            : amazonUrl;
+        const defaultMsg = productUrl
+            ? `Hi LinkCraft, please generate an affiliate link and showcase page for: ${productUrl}`
             : `Hi LinkCraft, I want to generate an Amazon product showcase page.`;
         const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(defaultMsg)}`;
         window.open(whatsappUrl, '_blank');
@@ -238,7 +232,7 @@ export default function CreateAffiliateLinkPage() {
 
     return (<div style={{ minHeight: '100vh', backgroundColor: '#F1F5F9', color: '#0F172A' }}>
       {/* Header Bar */}
-      <Header />
+      <Header user={user} />
 
       {/* Main Container */}
       <main style={{ maxWidth: '1100px', margin: '0 auto', padding: '2rem 1.25rem' }}>
@@ -314,15 +308,12 @@ export default function CreateAffiliateLinkPage() {
 
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem', alignItems: 'center' }}>
                     {primaryMarketplaces.map((m) => {
-                      const isSelected = selectedCountry === m.flag || selectedCountry === m.code;
+                      const isSelected = selectedCountry === m.code;
                       return (
                         <button
                           key={m.code}
                           type="button"
-                          onClick={() => {
-                            setSelectedCountry(m.flag);
-                            if (amazonUrl) handleUrlChange(amazonUrl);
-                          }}
+                          onClick={() => selectMarketplace(m.code)}
                           style={{
                             padding: '0.375rem 0.75rem',
                             borderRadius: '8px',
@@ -346,9 +337,9 @@ export default function CreateAffiliateLinkPage() {
                     })}
 
                     {/* If selected country is outside the top primary list, render it as an active chip */}
-                    {!primaryMarketplaces.some((m) => m.flag === selectedCountry || m.code === selectedCountry) && (
+                    {!primaryMarketplaces.some((m) => m.code === selectedCountry) && (
                       (() => {
-                        const activeOther = marketplaceList.find((m) => m.flag === selectedCountry || m.code === selectedCountry);
+                        const activeOther = marketplaceList.find((m) => m.code === selectedCountry);
                         return activeOther ? (
                           <button
                             type="button"
@@ -375,9 +366,7 @@ export default function CreateAffiliateLinkPage() {
                     {/* More Countries Dropdown */}
                     <select
                       value={selectedCountry}
-                      onChange={(e) => {
-                        setSelectedCountry(e.target.value);
-                      }}
+                      onChange={(e) => selectMarketplace(e.target.value)}
                       style={{
                         padding: '0.375rem 0.625rem',
                         borderRadius: '8px',
@@ -392,7 +381,7 @@ export default function CreateAffiliateLinkPage() {
                     >
                       <option value="" disabled>More Global Amazon Stores...</option>
                       {marketplaceList.map((m) => (
-                        <option key={m.code} value={m.flag}>
+                        <option key={m.code} value={m.code}>
                           {m.flag} {m.name} ({m.domain.replace('www.', '')})
                         </option>
                       ))}

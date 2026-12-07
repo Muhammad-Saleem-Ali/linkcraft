@@ -599,9 +599,9 @@ export default function AdminTagsTab({ tags = [], onRefresh, showToast }) {
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.75rem', marginTop: '0.75rem' }}>
               <div>
-                <span style={{ fontSize: '0.75rem', color: '#64748B', fontWeight: 600, display: 'block' }}>Active Tracking Tag Applied:</span>
+                <span style={{ fontSize: '0.75rem', color: '#64748B', fontWeight: 600, display: 'block' }}>Shared tracking ID</span>
                 <span style={{ fontFamily: 'monospace', fontWeight: 800, color: '#0891B2', fontSize: '0.9375rem' }}>
-                  {testResult.activeTag}
+                  {testResult.activeTag || 'No shared ID available'}
                 </span>
               </div>
               <div>
@@ -614,7 +614,7 @@ export default function AdminTagsTab({ tags = [], onRefresh, showToast }) {
 
             <div style={{ marginTop: '0.75rem', paddingTop: '0.75rem', borderTop: '1px solid #E2E8F0' }}>
               <span style={{ fontSize: '0.75rem', color: '#64748B', fontWeight: 600, display: 'block', marginBottom: '0.25rem' }}>
-                Generated Tracked Destination URL:
+                Amazon destination
               </span>
               <a
                 href={testResult.affiliateUrl}
@@ -765,7 +765,7 @@ export default function AdminTagsTab({ tags = [], onRefresh, showToast }) {
                   required
                 />
                 <span style={{ fontSize: '0.75rem', color: '#64748B', marginTop: '0.25rem', display: 'block' }}>
-                  Links use this shared tag when their creator has no dedicated tracking ID for this marketplace.
+                  Once assigned to a partner, this main ID is used exclusively for that partner.
                 </span>
               </div>
 

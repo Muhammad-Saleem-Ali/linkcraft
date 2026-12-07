@@ -66,7 +66,6 @@ export default function ProductShowcasePage({ params }) {
         originalPrice: '$39.99',
         rating: '4.8 ★',
         country: '🇺🇸',
-        affiliateUrl: `https://www.amazon.com/dp/${slug}?tag=hk80c-20`,
         imageUrl: 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=600&auto=format&fit=crop&q=80',
         asin: slug.toUpperCase(),
         features: [
@@ -77,7 +76,7 @@ export default function ProductShowcasePage({ params }) {
         ]
     };
     const market = detectMarketplace(item.country || item.destinationUrl);
-    const directBuyUrl = item.shortUrl || (item.shortSlug ? `/r/${item.shortSlug}` : (item.affiliateUrl || item.destinationUrl || `https://${market.domain}/dp/${item.asin || slug}`));
+    const directBuyUrl = item.shortUrl || (item.shortSlug ? `/r/${item.shortSlug}` : `https://${market.domain}/dp/${item.asin || slug}`);
     const shareableUrl = typeof window !== 'undefined' ? window.location.href : `https://linkcraft.dev/p/${slug}`;
     const handleCopyLink = () => {
         navigator.clipboard.writeText(shareableUrl);
