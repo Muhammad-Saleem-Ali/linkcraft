@@ -2,6 +2,7 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { Search, Eye, ExternalLink } from 'lucide-react';
+import { withAmazonTracking } from '@/utils/amazon';
 export default function AdminLinksTab({ links, showToast }) {
     const [searchQuery, setSearchQuery] = useState('');
     const [countryFilter, setCountryFilter] = useState('All countries');
@@ -194,7 +195,7 @@ export default function AdminLinksTab({ links, showToast }) {
                         <span>Showcase</span>
                       </Link>
 
-                      <a href={`/r/${encodeURIComponent(link.shortSlug)}`} target="_blank" rel="noreferrer" style={{
+                      <a href={withAmazonTracking(link.affiliateUrl || link.destinationUrl, null)} target="_blank" rel="noreferrer" style={{
                 padding: '0.3125rem 0.625rem',
                 borderRadius: '8px',
                 backgroundColor: '#F1F5F9',

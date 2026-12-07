@@ -11,5 +11,6 @@ export {
     detectMarketplace,
     getAffiliateTagForMarketplace,
     detectVisitorCountry,
-    buildLocalizedAffiliateUrl
+    buildLocalizedAffiliateUrl,
+    withAmazonTracking
 } from '@/backend/utils/amazon';
